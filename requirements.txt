@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+google-genai
+requests
+chromadb
+pypdf
+python-docx
+faster-whisper

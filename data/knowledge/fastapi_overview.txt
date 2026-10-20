@@ -1,0 +1,72 @@
+FastAPI Overview
+================
+
+FastAPI is a modern, high-performance Python web framework for building APIs. It is built on Starlette for web functionality and Pydantic for data validation and serialization.
+
+Key features
+------------
+
+1. Type hints and validation
+
+FastAPI uses Python type hints to validate request data, convert values to the correct types, and describe API contracts. Pydantic models are commonly used for JSON request and response bodies.
+
+2. Automatic API documentation
+
+FastAPI automatically generates OpenAPI documentation. The interactive Swagger UI is usually available at /docs, and ReDoc is usually available at /redoc.
+
+3. High performance
+
+FastAPI supports asynchronous programming with async and await. It is suitable for APIs that handle many concurrent network requests, especially when the application uses asynchronous libraries for database or external service calls.
+
+4. Path operations
+
+HTTP methods are mapped to Python functions using decorators such as @app.get, @app.post, @app.put, and @app.delete.
+
+Example:
+
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+5. Request models
+
+Pydantic models define the expected structure of incoming JSON data.
+
+from pydantic import BaseModel
+
+class User(BaseModel):
+    name: str
+    age: int
+
+@app.post("/users")
+def create_user(user: User):
+    return user
+
+If the request does not match the model, FastAPI returns a validation error response.
+
+6. Dependency injection
+
+FastAPI provides dependency injection through Depends. Dependencies can be used for authentication, database sessions, configuration, and reusable request logic.
+
+7. Middleware and routers
+
+Middleware can process requests and responses globally. APIRouter allows a large application to organize endpoints into separate modules.
+
+8. Running a FastAPI application
+
+A FastAPI application is commonly run with Uvicorn:
+
+python -m uvicorn main:app --reload
+
+The --reload option automatically restarts the development server when source files change. It should generally not be used in production.
+
+FastAPI in this project
+----------------------
+
+This project defines the FastAPI application in ChatBot/api.py. The API serves the web interface, exposes a health endpoint, accepts chat requests through POST /chat, clears sessions through DELETE /chat/{session_id}, and rebuilds the knowledge index through POST /ingest.
+
+The /chat endpoint sends the user's message through the RAG pipeline. The pipeline retrieves relevant document chunks, adds them to the prompt, and then sends the augmented prompt to a Gemini model.

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f4efe6" />
+    <title>Local RAG Assistant</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div><strong>Local RAG</strong><small>Knowledge assistant</small></div>
+        </div>
+
+        <button id="clear-button" class="new-chat-button" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          <span>New chat</span>
+        </button>
+
+        <nav class="side-nav" aria-label="Chat navigation">
+          <p class="eyebrow">Workspace</p>
+          <a class="side-nav-item active" href="#messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v11H8l-3 3V5Z" /><path d="M8 9h8M8 12h5" /></svg>Current conversation</a>
+          <a class="side-nav-item" href="/docs" target="_blank" rel="noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 8h6M9 12h6M9 16h3" /></svg>API documentation</a>
+        </nav>
+
+        <section class="history-section" aria-label="Conversation history">
+          <div class="history-heading"><p class="eyebrow">History</p><span class="history-note">Prototype</span></div>
+          <div id="history-list" class="history-list">
+            <button class="history-item active" type="button"><span class="history-icon">◷</span><span>New conversation</span></button>
+          </div>
+        </section>
+
+        <div class="sidebar-content">
+          <div class="status-line"><span class="status-dot"></span><span>Ready</span><span class="status-ping"></span></div>
+          <p class="eyebrow">Recent chat</p>
+          <div class="recent-chat"><span class="recent-chat-dot"></span><span>New conversation</span></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <span class="mono-label">SESSION</span>
+          <span id="session-label" class="session-id">default</span>
+        </div>
+      </aside>
+
+      <main class="chat-panel">
+        <header class="topbar">
+          <div>
+            <div class="model-title"><h1>Local RAG</h1><span class="model-badge">Gemini</span></div>
+            <p class="subtitle">Your grounded project assistant</p>
+          </div>
+          <div class="header-actions">
+            <button id="new-chat-top" class="top-new-chat" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>New chat</button>
+            <div class="header-status"><span class="status-dot"></span>Online</div>
+          </div>
+        </header>
+
+        <section id="messages" class="messages" aria-live="polite">
+          <div class="welcome-message">
+            <div class="welcome-number">01</div>
+            <div>
+              <p class="eyebrow">How can I help?</p>
+              <h2>Ask anything about your knowledge</h2>
+              <p class="welcome-copy">I can search your local knowledge base and explain the answer with relevant context.</p>
+              <div class="prompt-categories">
+                <div class="prompt-category">
+                  <p class="category-title">📋 Overview & Summaries</p>
+                  <div class="quick-prompts">
+                    <button type="button" data-prompt="Give me a comprehensive overview of the main topics in your knowledge base.">Key topics <span>↗</span></button>
+                    <button type="button" data-prompt="What are the core concepts I should understand first?">Core concepts <span>↗</span></button>
+                    <button type="button" data-prompt="Summarize the main information available.">Quick summary <span>↗</span></button>
+                  </div>
+                </div>
+                <div class="prompt-category">
+                  <p class="category-title">🔍 How It Works</p>
+                  <div class="quick-prompts">
+                    <button type="button" data-prompt="Explain the architecture and how different components work together.">Architecture <span>↗</span></button>
+                    <button type="button" data-prompt="Walk me through the step-by-step process of how this works.">Step-by-step process <span>↗</span></button>
+                    <button type="button" data-prompt="What are the key features and their purposes?">Key features <span>↗</span></button>
+                  </div>
+                </div>
+                <div class="prompt-category">
+                  <p class="category-title">💡 Deep Dive</p>
+                  <div class="quick-prompts">
+                    <button type="button" data-prompt="What are the technical details and implementation specifics?">Technical details <span>↗</span></button>
+                    <button type="button" data-prompt="Explain the best practices and recommended approaches.">Best practices <span>↗</span></button>
+                    <button type="button" data-prompt="What are common use cases and applications?">Use cases <span>↗</span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <form id="chat-form" class="composer">
+          <label class="sr-only" for="message-input">Your message</label>
+          <textarea id="message-input" rows="1" placeholder="Ask anything about your project..." autocomplete="off"></textarea>
+          <div class="composer-footer">
+            <span>Grounded in your local documents</span>
+            <button id="send-button" class="send-button" type="submit" aria-label="Send message" title="Send message">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 14-7-4 14-3-6-7-1Z" /><path d="m12 13 7-8" /></svg>
+            </button>
+          </div>
+        </form>
+      </main>
+    </div>
+    <script src="/static/app.js" defer></script>
+  </body>
+</html>
