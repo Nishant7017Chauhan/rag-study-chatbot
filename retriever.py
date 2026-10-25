@@ -8,9 +8,9 @@ except ImportError:  # pragma: no cover - fallback for direct script execution
     from knowledge_base import ensure_index
 
 try:
-    from ChatBot.vector_store import search_vector_store
+    from ChatBot.vector_store import search_user_documents, search_vector_store
 except ImportError:  # pragma: no cover - fallback for direct script execution
-    from vector_store import search_vector_store
+    from vector_store import search_user_documents, search_vector_store
 
 
 def _tokenize(text: str):
@@ -52,35 +52,55 @@ def _score_chunk(query_tokens, chunk, idf):
     return score
 
 
-def retrieve_context(query: str, top_k: int = 3, knowledge_dir: str | None = None, index_path: str | None = None):
+def retrieve_context(
+    query: str,
+    top_k: int = 3,
+    knowledge_dir: str | None = None,
+    index_path: str | None = None,
+    user_id: str | None = None,
+):
+    shared_context = ""
+    no_relevant_shared_chunks = False
     try:
         ensure_index(knowledge_dir=knowledge_dir, index_path=index_path)
         ranked = search_vector_store(query, top_k=top_k)
         if ranked:
-            return "\n\n".join(f"[{chunk['source']}]\n{chunk['text']}" for chunk in ranked)
+            shared_context = "\n\n".join(
+                f"[{chunk['source']}]\n{chunk['text']}" for chunk in ranked
+            )
     except RuntimeError:
         pass
 
-    chunks = ensure_index(knowledge_dir=knowledge_dir, index_path=index_path)
-    if not chunks:
-        return "No indexed knowledge available."
+    if not shared_context:
+        chunks = ensure_index(knowledge_dir=knowledge_dir, index_path=index_path)
+        if chunks:
+            query_tokens = _tokenize(query)
+            if query_tokens:
+                idf = _build_idf(chunks)
+                scored_chunks = []
+                for chunk in chunks:
+                    score = _score_chunk(query_tokens, chunk, idf)
+                    if score > 0:
+                        scored_chunks.append((score, chunk))
 
-    query_tokens = _tokenize(query)
-    if not query_tokens:
-        return "No indexed knowledge available."
+                ranked = sorted(scored_chunks, key=lambda item: item[0], reverse=True)[:top_k]
+                shared_context = "\n\n".join(
+                    f"[{chunk['source']}]\n{chunk['text']}" for _, chunk in ranked
+                )
+                no_relevant_shared_chunks = not bool(ranked)
 
-    idf = _build_idf(chunks)
-    scored_chunks = []
-    for chunk in chunks:
-        score = _score_chunk(query_tokens, chunk, idf)
-        if score > 0:
-            scored_chunks.append((score, chunk))
+    user_context = ""
+    if user_id:
+        chunks = search_user_documents(query, user_id=user_id, top_k=top_k)
+        rendered = []
+        for chunk in chunks:
+            page = f", page {chunk['page_number']}" if chunk["page_number"] else ""
+            rendered.append(f"[{chunk['source']}{page}]\n{chunk['text']}")
+        user_context = "\n\n".join(rendered)
 
-    if not scored_chunks:
+    contexts = [context for context in (shared_context, user_context) if context]
+    if contexts:
+        return "\n\n".join(contexts)
+    if no_relevant_shared_chunks:
         return "No relevant knowledge found."
-
-    ranked = sorted(scored_chunks, key=lambda item: item[0], reverse=True)[:top_k]
-    rendered = []
-    for _, chunk in ranked:
-        rendered.append(f"[{chunk['source']}]\n{chunk['text']}")
-    return "\n\n".join(rendered)
+    return "No indexed knowledge available."

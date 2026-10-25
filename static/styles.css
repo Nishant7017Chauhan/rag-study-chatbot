@@ -76,3 +76,28 @@ button { cursor: pointer; }
 .message { max-width: 100%; }.bubble { background: #f2f2f2; }.user .bubble { background: #e9f1eb; color: var(--ink); }
 .composer { width: min(100%, 760px); margin: auto; border-color: #cfcfcf; box-shadow: var(--shadow); }
 @media (max-width: 700px) { .sidebar { padding: 16px 14px; }.chat-panel { padding: 20px 14px 16px; }.messages { padding-top: 48px; }.welcome-message h2 { font-size: 22px; } }
+
+.documents-panel { width: min(100%, 760px); padding: 18px 20px; margin: 18px auto 0; border: 1px solid #e6e6e6; border-radius: 12px; background: #fafafa; }
+.documents-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.documents-heading h2 { margin: 5px 0 0; font-size: 15px; letter-spacing: -.02em; }
+.auth-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 13px; }
+.auth-fields label { display: grid; flex: 1 1 170px; gap: 5px; color: var(--muted); font-size: 10px; }
+.auth-fields input { min-width: 0; padding: 8px 9px; border: 1px solid var(--line); border-radius: 6px; background: white; font: inherit; font-size: 11px; }
+.auth-actions, .document-actions, .upload-controls { display: flex; align-items: center; gap: 8px; }
+.auth-actions button, .document-primary-button, .document-secondary-button { padding: 8px 11px; border: 1px solid #d6d6d6; border-radius: 7px; color: var(--ink); background: white; font-size: 10px; }
+.auth-actions button:first-child, .document-primary-button { border-color: var(--green); color: white; background: var(--green); }
+.auth-actions button:disabled, .document-primary-button:disabled { opacity: .6; cursor: wait; }
+.document-actions { color: var(--muted); font-size: 10px; }
+.upload-controls { margin-top: 14px; }
+.upload-controls > span { color: var(--muted); font-size: 10px; }
+.upload-progress { width: 100%; height: 7px; margin-top: 12px; accent-color: var(--green); }
+.document-message { min-height: 1em; color: var(--muted); font-size: 10px; }
+.document-message.error { color: #a33; }
+.document-message.success { color: var(--green); }
+.document-list { display: grid; gap: 7px; padding: 0; margin: 12px 0 0; list-style: none; }
+.document-list:empty { display: none; }
+.document-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: white; }
+.document-name { overflow: hidden; color: var(--ink); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.document-detail { flex: 0 0 auto; color: var(--muted); font-family: "DM Mono", monospace; font-size: 9px; }
+.document-error { display: block; margin-top: 4px; color: #a33; font-family: "Manrope", sans-serif; font-size: 9px; white-space: normal; }
+@media (max-width: 700px) { .documents-panel { padding: 14px; margin-top: 12px; }.documents-heading { align-items: flex-start; }.documents-heading h2 { font-size: 13px; }.auth-actions { flex: 1 0 100%; }.auth-actions button { flex: 1; }.upload-controls { flex-wrap: wrap; }.upload-controls > span { flex-basis: 100%; }.document-actions { flex-wrap: wrap; justify-content: flex-end; }.document-row { align-items: flex-start; } }

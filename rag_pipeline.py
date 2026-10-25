@@ -6,8 +6,13 @@ except ImportError:  # pragma: no cover - fallback for direct script execution
     from live_data import get_live_context
 
 
-def get_rag_context(user_query: str, top_k: int = 2, include_live_context: bool = False) -> str:
-    retrieved_chunks = retrieve_context(user_query, top_k=top_k)
+def get_rag_context(
+    user_query: str,
+    top_k: int = 2,
+    include_live_context: bool = False,
+    user_id: str | None = None,
+) -> str:
+    retrieved_chunks = retrieve_context(user_query, top_k=top_k, user_id=user_id)
     live_context = get_live_context() if include_live_context else ""
 
     sections = []

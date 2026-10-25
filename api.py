@@ -15,16 +15,46 @@ import json
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 try:
+    from ChatBot.auth import (
+        authenticate_user,
+        create_access_token,
+        create_user,
+        get_current_user,
+        get_optional_current_user,
+    )
     from ChatBot.chatbot import chat_once
+    from ChatBot.database import initialize_database
+    from ChatBot.document_service import (
+        ALLOWED_EXTENSIONS,
+        MAX_UPLOAD_SIZE_MB,
+        OCR_ENABLED,
+        list_user_documents,
+        upload_documents,
+    )
     from ChatBot.knowledge_base import build_index
 except ImportError:
+    from auth import (
+        authenticate_user,
+        create_access_token,
+        create_user,
+        get_current_user,
+        get_optional_current_user,
+    )
     from chatbot import chat_once
+    from database import initialize_database
+    from document_service import (
+        ALLOWED_EXTENSIONS,
+        MAX_UPLOAD_SIZE_MB,
+        OCR_ENABLED,
+        list_user_documents,
+        upload_documents,
+    )
     from knowledge_base import build_index
 
 app = FastAPI(
@@ -32,6 +62,20 @@ app = FastAPI(
     description="Backend API for the RAG chatbot",
     version="1.0.0",
 )
+_app_environment = os.getenv("APP_ENV", "development").strip().lower()
+
+
+@app.middleware("http")
+async def disable_development_caching(request, call_next):
+    """Prevent browser asset caches from masking local UI changes during development."""
+    response = await call_next(request)
+    if _app_environment == "development":
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")), name="static")
 
 _history_path = Path(os.path.dirname(os.path.abspath(__file__))) / "data" / "history.json"
@@ -56,6 +100,7 @@ def _save_sessions() -> None:
 
 _sessions: dict[str, list[str]] = _load_sessions()
 _frontend_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "index.html")
+initialize_database()
 
 
 class ChatRequest(BaseModel):
@@ -78,6 +123,11 @@ class HistoryResponse(BaseModel):
     message_count: int
 
 
+class AuthRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
 @app.get("/")
 def root():
     return FileResponse(_frontend_path)
@@ -86,6 +136,82 @@ def root():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.post("/api/auth/register", status_code=201)
+def register(request: AuthRequest):
+    """Create an account before issuing credentials for private document storage."""
+    try:
+        user = create_user(request.email, request.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if user is None:
+        raise HTTPException(status_code=409, detail="An account with that email already exists.")
+    try:
+        token = create_access_token(user["id"])
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@app.post("/api/auth/login")
+def login(request: AuthRequest):
+    """Exchange a verified password for a short-lived bearer token."""
+    user = authenticate_user(request.email, request.password)
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        token = create_access_token(user["id"])
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@app.get("/api/auth/me")
+def current_user(user: dict = Depends(get_current_user)):
+    """Let the browser restore an account session after reload."""
+    return user
+
+
+@app.post("/api/documents/upload", status_code=202)
+async def upload_user_documents(
+    background_tasks: BackgroundTasks,
+    files: list[UploadFile] = File(...),
+    user: dict = Depends(get_current_user),
+):
+    """Accept files quickly while scheduling extraction and embedding in the background."""
+    result = await upload_documents(files, user["id"], background_tasks)
+    if result["status_code"] != 202:
+        return JSONResponse(
+            status_code=result["status_code"],
+            content={"detail": result["detail"], "documents": result["documents"]},
+        )
+    return {"documents": result["documents"]}
+
+
+@app.get("/api/documents")
+def get_user_documents(user: dict = Depends(get_current_user)):
+    """Expose only the signed-in account's upload metadata and processing state."""
+    return list_user_documents(user["id"])
+
+
+@app.get("/api/documents/supported-types")
+def get_supported_document_types():
+    """Keep the file picker, client validation, and API on one extension list."""
+    extensions = sorted(ALLOWED_EXTENSIONS)
+    return {
+        "extensions": extensions,
+        "accept": ",".join(extensions),
+        "labels": [extension[1:].upper() for extension in extensions],
+        "max_size_mb": MAX_UPLOAD_SIZE_MB,
+        "ocr_enabled": OCR_ENABLED,
+    }
 
 
 @app.post("/ingest")
@@ -99,14 +225,20 @@ def ingest():
 
 
 @app.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest):
+def chat(
+    request: ChatRequest,
+    user: dict | None = Depends(get_optional_current_user),
+):
+    """Preserve public chat behavior while adding private retrieval for signed-in users."""
     message = request.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="message cannot be empty")
 
     history = _sessions.get(request.session_id, [])
     try:
-        reply, updated_history = chat_once(message, history)
+        reply, updated_history = chat_once(
+            message, history, user_id=user["id"] if user else None
+        )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

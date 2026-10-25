@@ -5,7 +5,20 @@ const sendButton = document.querySelector("#send-button");
 const clearButton = document.querySelector("#clear-button");
 const topNewChatButton = document.querySelector("#new-chat-top");
 const sessionLabel = document.querySelector("#session-label");
+const authForm = document.querySelector("#auth-form");
+const authPanel = document.querySelector("#auth-panel");
+const authMessage = document.querySelector("#auth-message");
+const documentsContent = document.querySelector("#documents-content");
+const documentPicker = document.querySelector("#document-picker");
+const addDocumentButton = document.querySelector("#add-document-button");
+const documentList = document.querySelector("#document-list");
+const documentMessage = document.querySelector("#document-message");
+const uploadProgress = document.querySelector("#upload-progress");
+const authStorageKey = "local-rag-access-token";
 const sessionKey = "local-rag-session";
+let accessToken = localStorage.getItem(authStorageKey);
+let documentPollTimer = null;
+let supportedDocumentExtensions = new Set();
 let sessionId = localStorage.getItem(sessionKey) || crypto.randomUUID();
 
 localStorage.setItem(sessionKey, sessionId);
@@ -101,6 +114,213 @@ function setupPromptButtons() {
   });
 }
 
+function setMessage(element, text, kind = "") {
+  element.textContent = text;
+  element.className = `document-message${kind ? ` ${kind}` : ""}`;
+}
+
+function authHeaders(headers = {}) {
+  return accessToken ? { ...headers, Authorization: `Bearer ${accessToken}` } : headers;
+}
+
+async function readApiResponse(response) {
+  const body = await response.text();
+  try {
+    return body ? JSON.parse(body) : {};
+  } catch {
+    throw new Error(`Server returned an unreadable response (${response.status}). Check the server logs.`);
+  }
+}
+
+// Keep document access bound to the current account after browser reloads.
+function setAuthenticated(user) {
+  accessToken = user ? accessToken : null;
+  if (accessToken) localStorage.setItem(authStorageKey, accessToken);
+  else localStorage.removeItem(authStorageKey);
+  authPanel.hidden = Boolean(user);
+  documentsContent.hidden = !user;
+  if (user) {
+    document.querySelector("#signed-in-user").textContent = user.email;
+    setMessage(authMessage, "");
+    refreshDocuments().catch((error) => setMessage(documentMessage, error.message, "error"));
+  } else {
+    documentList.replaceChildren();
+    setMessage(documentMessage, "");
+    if (documentPollTimer) clearInterval(documentPollTimer);
+    documentPollTimer = null;
+  }
+}
+
+function formatBytes(size) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function configureDocumentPicker() {
+  const response = await fetch("/api/documents/supported-types");
+  const config = await readApiResponse(response);
+  if (!response.ok) throw new Error(config.detail || "Could not load supported file types.");
+  supportedDocumentExtensions = new Set(config.extensions);
+  documentPicker.accept = config.accept;
+  document.querySelector("#supported-document-types").textContent =
+    `${config.labels.join(", ")} · up to ${config.max_size_mb} MB each`;
+}
+
+function renderDocuments(documents) {
+  // Poll while background indexing runs so status changes appear without a reload.
+  documentList.replaceChildren();
+  documents.forEach((record) => {
+    const item = document.createElement("li");
+    item.className = "document-row";
+    const name = document.createElement("div");
+    name.className = "document-name";
+    name.textContent = record.filename;
+    if (record.error) {
+      const error = document.createElement("span");
+      error.className = "document-error";
+      error.textContent = record.error;
+      name.appendChild(error);
+    }
+    const detail = document.createElement("span");
+    detail.className = "document-detail";
+    detail.textContent = `${formatBytes(record.size)} · ${record.status}`;
+    item.append(name, detail);
+    documentList.appendChild(item);
+  });
+  const processing = documents.some((record) => record.status === "processing");
+  if (processing && !documentPollTimer) {
+    documentPollTimer = setInterval(() => {
+      refreshDocuments().catch((error) => setMessage(documentMessage, error.message, "error"));
+    }, 2000);
+  } else if (!processing && documentPollTimer) {
+    clearInterval(documentPollTimer);
+    documentPollTimer = null;
+  }
+}
+
+async function refreshDocuments() {
+  // Always fetch under the active bearer token to keep the list account-scoped.
+  const response = await fetch("/api/documents", { headers: authHeaders() });
+  const data = await readApiResponse(response);
+  if (!response.ok) throw new Error(data.detail || "Could not load documents.");
+  renderDocuments(data);
+}
+
+async function authenticate(action) {
+  // Share one form for sign-in and registration without duplicating account UI.
+  const buttons = authForm.querySelectorAll("button");
+  buttons.forEach((item) => { item.disabled = true; });
+  setMessage(authMessage, action === "login" ? "Signing in..." : "Creating account...");
+  try {
+    const response = await fetch(`/api/auth/${action === "login" ? "login" : "register"}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: document.querySelector("#auth-email").value,
+        password: document.querySelector("#auth-password").value,
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Authentication failed.");
+    accessToken = data.access_token;
+    setAuthenticated(data.user);
+    authForm.reset();
+  } catch (error) {
+    setMessage(authMessage, error.message, "error");
+  } finally {
+    buttons.forEach((item) => { item.disabled = false; });
+  }
+}
+
+function uploadSelectedDocuments(files) {
+  // XHR exposes upload byte progress, which fetch does not provide here.
+  if (!files.length || !accessToken) return;
+  const unsupported = files.filter((file) => {
+    const dot = file.name.lastIndexOf(".");
+    return dot < 0 || !supportedDocumentExtensions.has(file.name.slice(dot).toLowerCase());
+  });
+  if (unsupported.length) {
+    setMessage(
+      documentMessage,
+      `Unsupported file type: ${unsupported.map((file) => file.name).join(", ")}. Upload will be rejected and recorded as failed.`,
+      "error",
+    );
+  }
+  const formData = new FormData();
+  files.forEach((file) => formData.append("files", file));
+  const request = new XMLHttpRequest();
+  request.open("POST", "/api/documents/upload");
+  request.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+  addDocumentButton.disabled = true;
+  uploadProgress.hidden = false;
+  uploadProgress.value = 0;
+  setMessage(documentMessage, `Uploading ${files.length} file${files.length === 1 ? "" : "s"}...`);
+  request.upload.addEventListener("progress", (event) => {
+    if (event.lengthComputable) {
+      uploadProgress.value = Math.round((event.loaded / event.total) * 100);
+      setMessage(documentMessage, `Uploading... ${uploadProgress.value}%`);
+    }
+  });
+  request.addEventListener("load", () => {
+    let data;
+    try {
+      data = JSON.parse(request.responseText);
+    } catch {
+      data = {};
+    }
+    if (request.status < 200 || request.status >= 300) {
+      setMessage(documentMessage, data.detail || "Upload failed.", "error");
+      refreshDocuments().catch((error) => setMessage(documentMessage, error.message, "error"));
+      return;
+    }
+    const duplicates = data.documents.filter((item) => item.duplicate).length;
+    setMessage(
+      documentMessage,
+      duplicates ? `${duplicates} duplicate file${duplicates === 1 ? "" : "s"} skipped; processing new uploads.` : "Upload complete. Documents are processing.",
+      "success",
+    );
+    refreshDocuments().catch((error) => setMessage(documentMessage, error.message, "error"));
+  });
+  request.addEventListener("error", () => {
+    setMessage(documentMessage, "Network error while uploading documents.", "error");
+  });
+  request.addEventListener("loadend", () => {
+    addDocumentButton.disabled = false;
+    uploadProgress.hidden = true;
+    documentPicker.value = "";
+  });
+  request.send(formData);
+}
+
+authForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  authenticate(event.submitter?.dataset.authAction || "login");
+});
+
+addDocumentButton.addEventListener("click", () => documentPicker.click());
+documentPicker.addEventListener("change", () => uploadSelectedDocuments([...documentPicker.files]));
+configureDocumentPicker().catch((error) => {
+  document.querySelector("#supported-document-types").textContent = error.message;
+  setMessage(documentMessage, error.message, "error");
+});
+document.querySelector("#sign-out-button").addEventListener("click", () => setAuthenticated(null));
+
+if (accessToken) {
+  fetch("/api/auth/me", { headers: authHeaders() })
+    .then(async (response) => {
+      const user = await response.json();
+      if (!response.ok) throw new Error(user.detail || "Sign in again to continue.");
+      setAuthenticated(user);
+    })
+    .catch((error) => {
+      setAuthenticated(null);
+      setMessage(authMessage, error.message, "error");
+    });
+} else {
+  setAuthenticated(null);
+}
+
 function setLoading(isLoading) {
   sendButton.disabled = isLoading;
   input.disabled = isLoading;
@@ -126,7 +346,7 @@ async function sendMessage(message) {
   try {
     const response = await fetch("/chat", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ message: cleanMessage, session_id: sessionId }),
     });
     const data = await response.json();

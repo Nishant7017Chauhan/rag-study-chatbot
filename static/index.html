@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261021-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -60,6 +60,54 @@
           </div>
         </header>
 
+        <section class="documents-panel" aria-label="Your documents">
+          <div id="auth-panel">
+            <form id="auth-form" class="auth-form">
+              <div class="documents-heading">
+                <div>
+                  <p class="eyebrow">Personal knowledge</p>
+                  <h2>Sign in to manage documents</h2>
+                </div>
+                <span id="auth-message" class="document-message" role="status"></span>
+              </div>
+              <div class="auth-fields">
+                <label>
+                  <span>Email</span>
+                  <input id="auth-email" type="email" autocomplete="email" required maxlength="254" />
+                </label>
+                <label>
+                  <span>Password</span>
+                  <input id="auth-password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" />
+                </label>
+                <div class="auth-actions">
+                  <button type="submit" data-auth-action="login">Sign in</button>
+                  <button type="submit" data-auth-action="register">Create account</button>
+                </div>
+              </div>
+            </form>
+          </div>
+          <div id="documents-content" hidden>
+            <div class="documents-heading">
+              <div>
+                <p class="eyebrow">Personal knowledge</p>
+                <h2>Your documents</h2>
+              </div>
+              <div class="document-actions">
+                <span id="signed-in-user"></span>
+                <button id="sign-out-button" class="document-secondary-button" type="button">Sign out</button>
+              </div>
+            </div>
+            <div class="upload-controls">
+              <input id="document-picker" class="sr-only" type="file" multiple />
+              <button id="add-document-button" class="document-primary-button" type="button">Add Document</button>
+              <span id="supported-document-types">Loading supported document types...</span>
+            </div>
+            <progress id="upload-progress" class="upload-progress" max="100" value="0" hidden></progress>
+            <p id="document-message" class="document-message" role="status" aria-live="polite"></p>
+            <ul id="document-list" class="document-list"></ul>
+          </div>
+        </section>
+
         <section id="messages" class="messages" aria-live="polite">
           <div class="welcome-message">
             <div class="welcome-number">01</div>
@@ -109,6 +157,6 @@
         </form>
       </main>
     </div>
-    <script src="/static/app.js" defer></script>
+    <script src="/static/app.js?v=20261024-2" defer></script>
   </body>
 </html>

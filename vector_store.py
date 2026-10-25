@@ -8,18 +8,31 @@ from pathlib import Path
 
 try:
     from ChatBot.config import BASE_DIR, get_client
+    from ChatBot.document_extractors import (
+        UPLOAD_EXTENSIONS,
+        extract_document_pages as _extract_document_pages,
+        extract_text as _extract_registered_text,
+    )
 except ImportError:  # pragma: no cover
     from config import BASE_DIR, get_client
+    from document_extractors import (
+        UPLOAD_EXTENSIONS,
+        extract_document_pages as _extract_document_pages,
+        extract_text as _extract_registered_text,
+    )
 
 DEFAULT_KNOWLEDGE_DIR = os.getenv("KNOWLEDGE_DIR", os.path.join(BASE_DIR, "data"))
 DEFAULT_VECTOR_DIR = os.getenv("VECTOR_DB_DIR", os.path.join(BASE_DIR, "data", "chroma"))
 DEFAULT_COLLECTION = os.getenv("VECTOR_COLLECTION", "project_knowledge")
+USER_DOCUMENT_COLLECTION = os.getenv("USER_DOCUMENT_COLLECTION", "project_user_documents")
+DEFAULT_UPLOAD_DIR = Path(
+    os.getenv("DOCUMENT_UPLOAD_DIR", os.path.join(BASE_DIR, "data", "user_documents"))
+)
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
-TEXT_EXTENSIONS = {".txt", ".md", ".json", ".csv", ".html", ".xml"}
-DOCX_EXTENSIONS = {".docx"}
-PDF_EXTENSIONS = {".pdf"}
-MEDIA_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".mp4", ".mov", ".mkv", ".webm"}
+DOCUMENT_CHUNK_SIZE = int(os.getenv("DOCUMENT_CHUNK_SIZE", "800"))
+DOCUMENT_CHUNK_OVERLAP = int(os.getenv("DOCUMENT_CHUNK_OVERLAP", "100"))
 _collection = None
+_user_document_collection = None
 
 
 def _optional_module(name):
@@ -32,23 +45,26 @@ def _optional_module(name):
 
 
 def extract_text(path: Path) -> str:
-    suffix = path.suffix.lower()
-    if suffix in TEXT_EXTENSIONS:
-        return path.read_text(encoding="utf-8", errors="ignore")
-    if suffix in DOCX_EXTENSIONS:
-        document = _optional_module("docx").Document(str(path))
-        paragraphs = [paragraph.text for paragraph in document.paragraphs]
-        tables = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
-        return "\n".join(paragraphs + tables)
-    if suffix in PDF_EXTENSIONS:
-        reader = _optional_module("pypdf").PdfReader(str(path))
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
-    if suffix in MEDIA_EXTENSIONS:
-        whisper = _optional_module("faster_whisper")
-        model = whisper.WhisperModel(os.getenv("WHISPER_MODEL", "base"))
-        segments, _ = model.transcribe(str(path))
-        return " ".join(segment.text for segment in segments)
-    return ""
+    return _extract_registered_text(path, path.suffix)
+
+
+def _extract_pptx_slides(path: Path) -> list[tuple[int, str]]:
+    """Extract slide text separately so search results retain slide locations."""
+    presentation = _optional_module("pptx").Presentation(str(path))
+    slides = []
+    for slide_number, slide in enumerate(presentation.slides, 1):
+        text_parts = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                text_parts.append(shape.text)
+            if shape.has_table:
+                text_parts.extend(
+                    cell.text
+                    for row in shape.table.rows
+                    for cell in row.cells
+                )
+        slides.append((slide_number, "\n".join(text_parts)))
+    return slides
 
 
 def chunk_text(text: str, chunk_size: int = 400, overlap: int = 80) -> list[str]:
@@ -68,10 +84,14 @@ def chunk_text(text: str, chunk_size: int = 400, overlap: int = 80) -> list[str]
 
 def iter_documents(knowledge_dir: str | None = None) -> list[Path]:
     root = Path(knowledge_dir or DEFAULT_KNOWLEDGE_DIR)
-    supported = TEXT_EXTENSIONS | DOCX_EXTENSIONS | PDF_EXTENSIONS | MEDIA_EXTENSIONS
+    supported = UPLOAD_EXTENSIONS
     if not root.exists():
         return []
-    ignored_paths = {root / "chroma", root / "knowledge_index.json"}
+    ignored_paths = {
+        root / "chroma",
+        root / "knowledge_index.json",
+        DEFAULT_UPLOAD_DIR,
+    }
     return sorted(
         path
         for path in root.rglob("*")
@@ -116,8 +136,103 @@ def _chroma_collection():
     return _collection
 
 
+def _user_documents_collection():
+    global _user_document_collection
+    if _user_document_collection is not None:
+        return _user_document_collection
+    chromadb = _optional_module("chromadb")
+    client = chromadb.PersistentClient(path=DEFAULT_VECTOR_DIR)
+    _user_document_collection = client.get_or_create_collection(
+        name=USER_DOCUMENT_COLLECTION,
+        embedding_function=_embedding_function(),
+        metadata={"hnsw:space": "cosine"},
+    )
+    return _user_document_collection
+
+
 def clear_vector_cache():
     search_vector_store.cache_clear()
+    search_user_documents.cache_clear()
+
+
+def extract_document_pages(path: Path) -> list[tuple[int, str]]:
+    return _extract_document_pages(path, path.suffix)
+
+
+def index_uploaded_document(document_id: str, user_id: str, filename: str, path: Path) -> int:
+    """Index uploads separately so rebuilding shared knowledge cannot erase user data."""
+    if DOCUMENT_CHUNK_SIZE < 1 or DOCUMENT_CHUNK_OVERLAP < 0:
+        raise RuntimeError("DOCUMENT_CHUNK_SIZE must be positive and DOCUMENT_CHUNK_OVERLAP cannot be negative.")
+    if DOCUMENT_CHUNK_OVERLAP >= DOCUMENT_CHUNK_SIZE:
+        raise RuntimeError("DOCUMENT_CHUNK_OVERLAP must be smaller than DOCUMENT_CHUNK_SIZE.")
+
+    chunks = []
+    for page_number, page_text in extract_document_pages(path):
+        chunks.extend(
+            (page_number, text)
+            for text in chunk_text(page_text, DOCUMENT_CHUNK_SIZE, DOCUMENT_CHUNK_OVERLAP)
+        )
+    if not chunks:
+        return 0
+
+    collection = _user_documents_collection()
+    collection.add(
+        ids=[f"{document_id}:{index}" for index in range(len(chunks))],
+        documents=[text for _, text in chunks],
+        metadatas=[
+            {
+                "user_id": user_id,
+                "document_id": document_id,
+                "filename": filename,
+                "chunk_index": index,
+                "page_number": page_number,
+                "status": "processing",
+            }
+            for index, (page_number, _) in enumerate(chunks)
+        ],
+    )
+    search_user_documents.cache_clear()
+    return len(chunks)
+
+
+def set_uploaded_document_status(document_id: str, status: str) -> None:
+    """Keep incomplete chunks out of retrieval until background indexing finishes."""
+    collection = _user_documents_collection()
+    result = collection.get(where={"document_id": document_id}, include=["metadatas"])
+    ids = result.get("ids", [])
+    if ids:
+        metadatas = result.get("metadatas", [])
+        collection.update(
+            ids=ids,
+            metadatas=[{**metadata, "status": status} for metadata in metadatas],
+        )
+    search_user_documents.cache_clear()
+
+
+@lru_cache(maxsize=128)
+def search_user_documents(query: str, user_id: str, top_k: int = 3) -> list[dict]:
+    """Enforce account isolation inside the vector query, not after ranking."""
+    collection = _user_documents_collection()
+    count = collection.count()
+    if not count:
+        return []
+    result = collection.query(
+        query_texts=[query],
+        n_results=min(top_k, count),
+        where={"$and": [{"user_id": user_id}, {"status": "ready"}]},
+    )
+    documents = result.get("documents", [[]])[0]
+    metadatas = result.get("metadatas", [[]])[0]
+    return [
+        {
+            "text": text,
+            "source": metadata.get("filename", "uploaded document"),
+            "chunk_index": metadata.get("chunk_index", 0),
+            "page_number": metadata.get("page_number", 0),
+        }
+        for text, metadata in zip(documents, metadatas)
+    ]
+
 
 
 def build_vector_index(knowledge_dir: str | None = None, chunk_size: int = 400, overlap: int = 80) -> list[dict]:

@@ -64,7 +64,9 @@ def _augment_prompt(history_text, user_input, retrieved_context):
     )
 
 
-def chat_once(user_input: str, history: list[str] | None = None) -> tuple[str, list[str]]:
+def chat_once(
+    user_input: str, history: list[str] | None = None, user_id: str | None = None
+) -> tuple[str, list[str]]:
     """Run one chat turn. Returns (assistant_reply, updated_history)."""
     if history is None:
         history = []
@@ -72,7 +74,9 @@ def chat_once(user_input: str, history: list[str] | None = None) -> tuple[str, l
     history = list(history)
     history.append(f"User: {user_input}")
     history_text = _build_history_text(history[:-1])
-    retrieved_context = get_rag_context(user_input, top_k=2, include_live_context=False)
+    retrieved_context = get_rag_context(
+        user_input, top_k=2, include_live_context=False, user_id=user_id
+    )
     augmented_prompt = _augment_prompt(history_text, user_input, retrieved_context)
     reply = _ask_model(augmented_prompt)
     history.append(f"Assistant: {reply}")

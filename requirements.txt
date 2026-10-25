@@ -1,8 +1,14 @@
 fastapi
 uvicorn[standard]
+python-multipart
 google-genai
 requests
 chromadb
 pypdf
 python-docx
+python-pptx
+openpyxl
+beautifulsoup4
+striprtf
+pytesseract
 faster-whisper

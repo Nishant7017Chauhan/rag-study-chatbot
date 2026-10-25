@@ -32,3 +32,33 @@ flowchart LR
 6. Each `/chat` request embeds the question, performs cosine similarity search, and adds the top chunks to the existing Gemini prompt.
 
 Audio/video transcription uses the `base` Whisper model by default and may require FFmpeg. Change it with `WHISPER_MODEL`.
+
+## User document uploads
+
+The web UI supports account creation and sign-in. Set a strong, random `AUTH_SECRET_KEY` (at least 32 characters) in `ChatBot/.env` or the process environment before using auth; do not commit it. The API signs 12-hour HS256 bearer tokens and hashes passwords with PBKDF2-HMAC-SHA256. Accounts and document metadata are stored in `data/app.sqlite3`; original files are stored under `data/user_documents/`. Both are ignored by git.
+
+`POST /api/documents/upload` accepts one or more `files` form fields and returns while extraction and embedding continue in a background task. `GET /api/documents` lists only the signed-in user's documents and their `processing`, `ready`, or `failed` status. `GET /api/documents/supported-types` is the source of truth for the UI picker. Supported uploads are PDF, legacy DOC, DOCX, PPTX, XLSX, CSV, UTF-8 TXT, Markdown, HTML, JSON, RTF, XML, and the audio/video formats listed in `document_extractors.py`; the default per-file limit is 20 MB. PNG/JPG/JPEG uploads are enabled only when `OCR_ENABLED=true`. Same-user files with the same SHA-256 hash are returned as duplicates and are not embedded again. Invalid/unsupported uploads are listed as failed with their validation reason.
+
+Uploads use the existing Gemini `gemini-embedding-001` embedding model and a separate persistent Chroma collection (`project_user_documents` by default), so the shared knowledge collection remains unchanged. Chunks use a whitespace-token approximation of 800 tokens with 100-token overlap. PDF pages and PPTX slides retain their source number; other documents use page number `0` when a page is not available. Retrieval filters the upload collection by the authenticated `user_id`.
+
+The extractor registry is in `document_extractors.py`. XLSX uses `openpyxl`, HTML uses BeautifulSoup, and RTF uses `striprtf`. Legacy DOC conversion requires LibreOffice installed locally (or `LIBREOFFICE_PATH` set to its executable). Optional image OCR uses the `pytesseract` Python package plus the Tesseract OCR system executable; set `OCR_ENABLED=true` and `TESSERACT_CMD` if the executable is not on `PATH`. Scanned PDFs currently fail with a clear no-text reason; image OCR is for standalone image uploads.
+
+Optional environment settings: `APP_DATABASE_PATH`, `DOCUMENT_UPLOAD_DIR`, `MAX_UPLOAD_SIZE_MB`, `DOCUMENT_CHUNK_SIZE`, `DOCUMENT_CHUNK_OVERLAP`, and `USER_DOCUMENT_COLLECTION`.
+
+Development responses disable browser caching for fresh UI assets. Set `APP_ENV=production` in production to preserve normal HTTP caching behavior; `APP_ENV` defaults to `development`.
+
+Example API flow (replace placeholders with actual values):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"a-long-password"}'
+
+curl -X POST http://127.0.0.1:8000/api/documents/upload \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -F "files=@./sample.pdf" \
+  -F "files=@./notes.txt"
+
+curl http://127.0.0.1:8000/api/documents \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```

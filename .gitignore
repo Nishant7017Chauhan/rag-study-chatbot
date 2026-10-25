@@ -3,4 +3,7 @@
 __pycache__/
 *.pyc
 data/chroma/
+data/app.sqlite3
+data/user_documents/
 history.json
+CODE_GUIDE.txt

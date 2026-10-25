@@ -1,0 +1,311 @@
+"""Per-user document storage, metadata, and background indexing."""
+
+import hashlib
+import logging
+import os
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import BackgroundTasks, HTTPException, UploadFile
+
+try:
+    from ChatBot.config import BASE_DIR
+    from ChatBot.database import get_connection
+    from ChatBot.document_extractors import (
+        OCR_ENABLED,
+        SUPPORTED_EXTENSIONS,
+        is_allowed_mime,
+        validate_file_content,
+    )
+    from ChatBot.vector_store import (
+        index_uploaded_document,
+        set_uploaded_document_status,
+    )
+except ImportError:  # pragma: no cover
+    from config import BASE_DIR
+    from database import get_connection
+    from document_extractors import (
+        OCR_ENABLED,
+        SUPPORTED_EXTENSIONS,
+        is_allowed_mime,
+        validate_file_content,
+    )
+    from vector_store import (
+        index_uploaded_document,
+        set_uploaded_document_status,
+    )
+
+logger = logging.getLogger(__name__)
+ALLOWED_EXTENSIONS = frozenset(SUPPORTED_EXTENSIONS)
+ALLOWED_TYPES = ", ".join(sorted(extension.removeprefix(".").upper() for extension in ALLOWED_EXTENSIONS))
+MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "20"))
+if MAX_UPLOAD_SIZE_MB < 1:
+    raise RuntimeError("MAX_UPLOAD_SIZE_MB must be a positive integer.")
+MAX_UPLOAD_SIZE = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+UPLOAD_DIRECTORY = Path(
+    os.getenv("DOCUMENT_UPLOAD_DIR", Path(BASE_DIR) / "data" / "user_documents")
+)
+
+
+def _clean_filename(filename: str | None) -> str:
+    """Prevent client-supplied path segments from controlling storage names."""
+    return (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+
+
+def _save_failed_document(user_id: str, filename: str, size: int, reason: str) -> dict:
+    """Keep rejected upload metadata visible without preserving an invalid file."""
+    document = {
+        "id": str(uuid.uuid4()),
+        "filename": filename,
+        "size": size,
+        "status": "failed",
+        "error": reason,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        "duplicate": False,
+    }
+    with get_connection() as connection:
+        connection.execute(
+            "INSERT INTO documents "
+            "(id, user_id, filename, file_path, file_size, sha256, status, error, created_at) "
+            "VALUES (?, ?, ?, '', ?, ?, 'failed', ?, ?)",
+            (
+                document["id"],
+                user_id,
+                filename,
+                size,
+                f"rejected:{uuid.uuid4().hex}",
+                reason[:500],
+                document["created_at"],
+            ),
+        )
+        connection.commit()
+    return document
+
+
+def _validate_file(path: Path, extension: str, mime_type: str | None) -> None:
+    """Check declared MIME and actual file structure before extraction."""
+    if not is_allowed_mime(extension, mime_type):
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported MIME type for {extension}. Supported extensions: {ALLOWED_TYPES}.",
+        )
+    try:
+        validate_file_content(path, extension)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _stage_upload(upload: UploadFile, user_id: str) -> dict:
+    """Validate and hash uploads before they become durable user documents."""
+    filename = _clean_filename(upload.filename)
+    extension = Path(filename).suffix.lower()
+    if not filename or extension not in ALLOWED_EXTENSIONS:
+        reason = f"Unsupported file type. Supported types: {ALLOWED_TYPES}."
+        failed = _save_failed_document(user_id, filename or "unnamed file", upload.size or 0, reason)
+        await upload.close()
+        return {"failed_document": failed, "status_code": 415, "detail": reason}
+
+    if not is_allowed_mime(extension, upload.content_type):
+        reason = f"Unsupported MIME type for {extension}. Supported extensions: {ALLOWED_TYPES}."
+        failed = _save_failed_document(user_id, filename, upload.size or 0, reason)
+        await upload.close()
+        return {"failed_document": failed, "status_code": 415, "detail": reason}
+
+    user_directory = UPLOAD_DIRECTORY / user_id
+    user_directory.mkdir(parents=True, exist_ok=True)
+    temporary_path = user_directory / f".{uuid.uuid4().hex}.part"
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with temporary_path.open("wb") as output:
+            while True:
+                block = await upload.read(64 * 1024)
+                if not block:
+                    break
+                size += len(block)
+                if size > MAX_UPLOAD_SIZE:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"{filename} exceeds the {MAX_UPLOAD_SIZE_MB} MB file-size limit.",
+                    )
+                digest.update(block)
+                output.write(block)
+        if size == 0:
+            raise HTTPException(status_code=400, detail=f"{filename} is empty.")
+        _validate_file(temporary_path, extension, upload.content_type)
+    except HTTPException as exc:
+        temporary_path.unlink(missing_ok=True)
+        failed = _save_failed_document(
+            user_id, filename, upload.size if upload.size is not None else size, str(exc.detail)
+        )
+        return {"failed_document": failed, "status_code": exc.status_code, "detail": str(exc.detail)}
+    finally:
+        await upload.close()
+
+    return {
+        "filename": filename,
+        "extension": extension,
+        "file_size": size,
+        "sha256": digest.hexdigest(),
+        "temporary_path": temporary_path,
+        "user_directory": user_directory,
+        "user_id": user_id,
+    }
+
+
+def _public_document(row, duplicate: bool = False) -> dict:
+    return {
+        "id": row["id"],
+        "filename": row["filename"],
+        "size": row["file_size"],
+        "status": row["status"],
+        "error": row["error"],
+        "created_at": row["created_at"],
+        "duplicate": duplicate,
+    }
+
+
+def _register_staged_uploads(staged_files: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Reserve each user/content hash once so duplicates are never re-embedded."""
+    results = []
+    queued = []
+    moved_paths: list[Path] = []
+    try:
+        with get_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for staged in staged_files:
+                existing = connection.execute(
+                    "SELECT id, filename, file_size, status, error, created_at "
+                    "FROM documents WHERE user_id = ? AND sha256 = ?",
+                    (staged["user_id"], staged["sha256"]),
+                ).fetchone()
+                if existing:
+                    results.append(_public_document(existing, duplicate=True))
+                    continue
+
+                document_id = str(uuid.uuid4())
+                destination = staged["user_directory"] / f"{document_id}{staged['extension']}"
+                os.replace(staged["temporary_path"], destination)
+                moved_paths.append(destination)
+                created_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                connection.execute(
+                    "INSERT INTO documents "
+                    "(id, user_id, filename, file_path, file_size, sha256, status, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)",
+                    (
+                        document_id,
+                        staged["user_id"],
+                        staged["filename"],
+                        str(destination),
+                        staged["file_size"],
+                        staged["sha256"],
+                        created_at,
+                    ),
+                )
+                results.append(
+                    {
+                        "id": document_id,
+                        "filename": staged["filename"],
+                        "size": staged["file_size"],
+                        "status": "processing",
+                        "error": None,
+                        "created_at": created_at,
+                        "duplicate": False,
+                    }
+                )
+                queued.append(
+                    {
+                        "id": document_id,
+                        "user_id": staged["user_id"],
+                        "filename": staged["filename"],
+                        "path": str(destination),
+                    }
+                )
+            connection.commit()
+    except Exception:
+        for path in moved_paths:
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        for staged in staged_files:
+            staged["temporary_path"].unlink(missing_ok=True)
+    return results, queued
+
+
+def _process_document(document_id: str, user_id: str, filename: str, path: str) -> None:
+    """Keep slow extraction and embedding off the upload response path."""
+    try:
+        chunk_count = index_uploaded_document(
+            document_id=document_id,
+            user_id=user_id,
+            filename=filename,
+            path=Path(path),
+        )
+        if chunk_count == 0:
+            if Path(path).suffix.lower() == ".pdf":
+                raise ValueError("No text found in PDF; it may be scanned or image-only.")
+            raise ValueError("No text found in document.")
+        set_uploaded_document_status(document_id, "ready")
+    except Exception as exc:
+        reason = str(exc).strip() or "Document processing failed."
+        with get_connection() as connection:
+            connection.execute(
+                "UPDATE documents SET status = 'failed', error = ? WHERE id = ? AND user_id = ?",
+                (reason[:500], document_id, user_id),
+            )
+            connection.commit()
+        logger.exception("Document processing failed for document_id=%s", document_id)
+        return
+
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE documents SET status = 'ready', error = NULL WHERE id = ? AND user_id = ?",
+            (document_id, user_id),
+        )
+        connection.commit()
+
+
+async def upload_documents(
+    uploads: list[UploadFile], user_id: str, background_tasks: BackgroundTasks
+) -> dict:
+    """Accept valid files in a batch and report invalid files with persisted failed status."""
+    if not uploads:
+        raise HTTPException(status_code=400, detail="Select at least one document to upload.")
+
+    staged_files = []
+    failed_documents = []
+    try:
+        for upload in uploads:
+            staged = await _stage_upload(upload, user_id)
+            if staged.get("failed_document"):
+                failed_documents.append(staged)
+            else:
+                staged_files.append(staged)
+        results, queued = _register_staged_uploads(staged_files) if staged_files else ([], [])
+    except Exception:
+        for staged in staged_files:
+            staged["temporary_path"].unlink(missing_ok=True)
+        raise
+
+    for item in queued:
+        background_tasks.add_task(
+            _process_document, item["id"], item["user_id"], item["filename"], item["path"]
+        )
+    failures = [item for item in failed_documents]
+    return {
+        "documents": results + [item["failed_document"] for item in failures],
+        "status_code": failures[0]["status_code"] if failures else 202,
+        "detail": failures[0]["detail"] if failures else None,
+    }
+
+
+def list_user_documents(user_id: str) -> list[dict]:
+    """Scope listing in SQL so one account cannot enumerate another's uploads."""
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT id, filename, file_size, status, error, created_at "
+            "FROM documents WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
+            (user_id,),
+        ).fetchall()
+    return [_public_document(row) for row in rows]
