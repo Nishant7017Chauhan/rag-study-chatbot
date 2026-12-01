@@ -7,6 +7,7 @@ def client(tmp_path, monkeypatch):
     # Keep test accounts separate from the developer's local SQLite database.
     monkeypatch.setenv("AUTH_SECRET_KEY", "test-secret-key-" + "x" * 32)
     monkeypatch.setenv("APP_DATABASE_PATH", str(tmp_path / "app.sqlite3"))
+    monkeypatch.setenv("ADMIN_EMAILS", "")
 
     from ChatBot import api, database
 

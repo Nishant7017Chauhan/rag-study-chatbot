@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 def api_client(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTH_SECRET_KEY", "test-secret-key-" + "x" * 32)
     monkeypatch.setenv("APP_DATABASE_PATH", str(tmp_path / "app.sqlite3"))
+    monkeypatch.setenv("ADMIN_EMAILS", "")
 
     from ChatBot import api, database
 
@@ -25,6 +26,21 @@ def register(client, email):
     )
     assert response.status_code == 201
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def test_admin_emails_load_from_dotenv(api_client, monkeypatch, tmp_path):
+    _, api = api_client
+    monkeypatch.delenv("ADMIN_EMAILS")
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text(
+        'ADMIN_EMAILS="Admin@example.com, ops@example.com"\n',
+        encoding="utf-8",
+    )
+
+    assert api._load_admin_emails(dotenv_path) == {
+        "admin@example.com",
+        "ops@example.com",
+    }
 
 
 def test_ingest_requires_admin_and_runs_for_admin(api_client, monkeypatch):

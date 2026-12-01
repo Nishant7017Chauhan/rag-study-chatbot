@@ -64,11 +64,30 @@ app = FastAPI(
     version="1.0.0",
 )
 _app_environment = os.getenv("APP_ENV", "development").strip().lower()
-_admin_emails = {
-    email.strip().casefold()
-    for email in os.getenv("ADMIN_EMAILS", "").split(",")
-    if email.strip()
-}
+
+
+def _load_admin_emails(dotenv_path: Path | None = None) -> set[str]:
+    configured_emails = os.getenv("ADMIN_EMAILS")
+    if configured_emails is None:
+        # Like auth settings, .env is not automatically loaded into the process.
+        env_path = dotenv_path or Path(__file__).with_name(".env")
+        if env_path.exists():
+            with env_path.open("r", encoding="utf-8") as env_file:
+                for raw_line in env_file:
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    if key.strip() == "ADMIN_EMAILS":
+                        configured_emails = value.strip().strip('"').strip("'")
+                        break
+    return {
+        email.strip().casefold()
+        for email in (configured_emails or "").split(",")
+        if email.strip()
+    }
+
+
 _ingest_lock = threading.Lock()
 
 
