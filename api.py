@@ -16,7 +16,15 @@ import os
 import threading
 from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -24,10 +32,12 @@ from pydantic import BaseModel, Field
 try:
     from ChatBot.auth import (
         authenticate_user,
+        check_auth_rate_limit,
         create_access_token,
         create_user,
         get_current_user,
         get_optional_current_user,
+        MIN_PASSWORD_LENGTH,
     )
     from ChatBot.chatbot import chat_once
     from ChatBot.database import (
@@ -49,10 +59,12 @@ try:
 except ImportError:
     from auth import (
         authenticate_user,
+        check_auth_rate_limit,
         create_access_token,
         create_user,
         get_current_user,
         get_optional_current_user,
+        MIN_PASSWORD_LENGTH,
     )
     from chatbot import chat_once
     from database import (
@@ -165,7 +177,7 @@ class HistoryResponse(BaseModel):
 
 class AuthRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=254)
-    password: str = Field(..., min_length=8, max_length=128)
+    password: str = Field(..., min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
 @app.get("/")
@@ -179,10 +191,11 @@ def health():
 
 
 @app.post("/api/auth/register", status_code=201)
-def register(request: AuthRequest):
+def register(request: Request, auth_request: AuthRequest):
     """Create an account before issuing credentials for private document storage."""
+    check_auth_rate_limit(request, auth_request.email)
     try:
-        user = create_user(request.email, request.password)
+        user = create_user(auth_request.email, auth_request.password)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -197,9 +210,10 @@ def register(request: AuthRequest):
 
 
 @app.post("/api/auth/login")
-def login(request: AuthRequest):
+def login(request: Request, auth_request: AuthRequest):
     """Exchange a verified password for a short-lived bearer token."""
-    user = authenticate_user(request.email, request.password)
+    check_auth_rate_limit(request, auth_request.email)
+    user = authenticate_user(auth_request.email, auth_request.password)
     if user is None:
         raise HTTPException(
             status_code=401,

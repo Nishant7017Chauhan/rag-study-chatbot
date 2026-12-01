@@ -1,6 +1,7 @@
 """Password and bearer-token helpers for per-user API access."""
 
 import base64
+from collections import deque
 import hashlib
 import hmac
 import json
@@ -8,6 +9,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -22,8 +24,49 @@ except ImportError:  # pragma: no cover
 
 TOKEN_LIFETIME_SECONDS = 12 * 60 * 60
 PASSWORD_ITERATIONS = 310_000
+MIN_PASSWORD_LENGTH = 8
+AUTH_ATTEMPT_LIMIT = 5
+AUTH_ATTEMPT_WINDOW_SECONDS = 60
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _bearer_scheme = HTTPBearer(auto_error=False)
+_auth_attempts: dict[tuple[str, str], deque[float]] = {}
+_auth_attempts_lock = threading.Lock()
+_last_auth_attempt_cleanup = 0.0
+
+
+def check_auth_rate_limit(request: Request, email: str) -> None:
+    """Limit login and registration attempts by both peer IP and normalized email."""
+    global _last_auth_attempt_cleanup
+    client = request.client
+    ip_address = client.host if client else "unknown"
+    keys = (("ip", ip_address), ("email", email.strip().casefold()))
+    now = time.monotonic()
+    cutoff = now - AUTH_ATTEMPT_WINDOW_SECONDS
+
+    with _auth_attempts_lock:
+        if now - _last_auth_attempt_cleanup >= AUTH_ATTEMPT_WINDOW_SECONDS:
+            for key, attempts in list(_auth_attempts.items()):
+                while attempts and attempts[0] <= cutoff:
+                    attempts.popleft()
+                if not attempts:
+                    del _auth_attempts[key]
+            _last_auth_attempt_cleanup = now
+
+        for key in keys:
+            attempts = _auth_attempts.get(key)
+            if attempts:
+                while attempts and attempts[0] <= cutoff:
+                    attempts.popleft()
+                if not attempts:
+                    _auth_attempts.pop(key, None)
+                elif len(attempts) >= AUTH_ATTEMPT_LIMIT:
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Too many authentication attempts. Please try again in one minute.",
+                    )
+
+        for key in keys:
+            _auth_attempts.setdefault(key, deque()).append(now)
 
 
 def _secret_key() -> bytes:
@@ -75,12 +118,18 @@ def verify_password(password: str, password_hash: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
+# Match password-hash work for unknown emails to reduce timing-based enumeration.
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+
+
 def create_user(email: str, password: str) -> dict | None:
     """Reject weakly identified accounts before storing credentials."""
     _secret_key()
     normalized_email = email.strip().lower()
     if len(normalized_email) > 254 or not EMAIL_PATTERN.fullmatch(normalized_email):
         raise ValueError("Enter a valid email address.")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters long.")
     user = {
         "id": str(uuid.uuid4()),
         "email": normalized_email,
@@ -108,7 +157,10 @@ def authenticate_user(email: str, password: str) -> dict | None:
             "SELECT id, email, password_hash FROM users WHERE email = ? COLLATE NOCASE",
             (email.strip(),),
         ).fetchone()
-    if user is None or not verify_password(password, user["password_hash"]):
+    if user is None:
+        verify_password(password, _DUMMY_PASSWORD_HASH)
+        return None
+    if not verify_password(password, user["password_hash"]):
         return None
     return {"id": user["id"], "email": user["email"]}
 
