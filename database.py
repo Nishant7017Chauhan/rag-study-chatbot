@@ -57,3 +57,16 @@ def initialize_database() -> None:
             """
         )
         connection.commit()
+
+
+def delete_user_account(user_id: str) -> bool:
+    """Remove a user's chat sessions and account row in one transaction."""
+    with get_connection() as connection:
+        history_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_sessions'"
+        ).fetchone()
+        if history_table:
+            connection.execute("DELETE FROM chat_sessions WHERE user_id = ?", (user_id,))
+        cursor = connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        connection.commit()
+        return cursor.rowcount > 0

@@ -185,7 +185,13 @@ function renderDocuments(documents) {
     const detail = document.createElement("span");
     detail.className = "document-detail";
     detail.textContent = `${formatBytes(record.size)} · ${record.status}`;
-    item.append(name, detail);
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "document-secondary-button document-delete-button";
+    deleteButton.textContent = "Delete";
+    deleteButton.setAttribute("aria-label", `Delete ${record.filename}`);
+    deleteButton.addEventListener("click", () => deleteDocument(record.id, deleteButton));
+    item.append(name, detail, deleteButton);
     documentList.appendChild(item);
   });
   const processing = documents.some((record) => record.status === "processing");
@@ -205,6 +211,46 @@ async function refreshDocuments() {
   const data = await readApiResponse(response);
   if (!response.ok) throw new Error(data.detail || "Could not load documents.");
   renderDocuments(data);
+}
+
+async function deleteDocument(documentId, button) {
+  if (!window.confirm("Delete this document and its indexed content?")) return;
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/documents/${encodeURIComponent(documentId)}`, {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    const data = await readApiResponse(response);
+    if (!response.ok) throw new Error(data.detail || "Could not delete document.");
+    await refreshDocuments();
+    setMessage(documentMessage, "Document deleted.", "success");
+  } catch (error) {
+    setMessage(documentMessage, error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteMyAccount() {
+  if (!window.confirm("Delete your account, documents, and chat history? This cannot be undone.")) return;
+  const button = document.querySelector("#delete-account-button");
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/auth/me", {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    const data = await readApiResponse(response);
+    if (!response.ok) throw new Error(data.detail || "Could not delete account.");
+    accessToken = null;
+    setAuthenticated(null);
+    setMessage(authMessage, "Account and its data deleted.", "success");
+  } catch (error) {
+    setMessage(documentMessage, error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function authenticate(action) {
@@ -305,6 +351,7 @@ configureDocumentPicker().catch((error) => {
   setMessage(documentMessage, error.message, "error");
 });
 document.querySelector("#sign-out-button").addEventListener("click", () => setAuthenticated(null));
+document.querySelector("#delete-account-button").addEventListener("click", deleteMyAccount);
 
 if (accessToken) {
   fetch("/api/auth/me", { headers: authHeaders() })

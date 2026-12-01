@@ -209,6 +209,26 @@ def set_uploaded_document_status(document_id: str, status: str) -> None:
     search_user_documents.cache_clear()
 
 
+def _delete_user_document_chunks(where: dict) -> int:
+    collection = _user_documents_collection()
+    result = collection.get(where=where, include=[])
+    ids = result.get("ids", [])
+    if ids:
+        collection.delete(ids=ids)
+    search_user_documents.cache_clear()
+    return len(ids)
+
+
+def delete_uploaded_document_chunks(document_id: str, user_id: str) -> int:
+    return _delete_user_document_chunks(
+        where={"$and": [{"document_id": document_id}, {"user_id": user_id}]}
+    )
+
+
+def delete_all_user_document_chunks(user_id: str) -> int:
+    return _delete_user_document_chunks(where={"user_id": user_id})
+
+
 @lru_cache(maxsize=128)
 def search_user_documents(query: str, user_id: str, top_k: int = 3) -> list[dict]:
     """Enforce account isolation inside the vector query, not after ranking."""

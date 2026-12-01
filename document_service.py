@@ -19,6 +19,8 @@ try:
         validate_file_content,
     )
     from ChatBot.vector_store import (
+        delete_all_user_document_chunks,
+        delete_uploaded_document_chunks,
         index_uploaded_document,
         set_uploaded_document_status,
     )
@@ -32,6 +34,8 @@ except ImportError:  # pragma: no cover
         validate_file_content,
     )
     from vector_store import (
+        delete_all_user_document_chunks,
+        delete_uploaded_document_chunks,
         index_uploaded_document,
         set_uploaded_document_status,
     )
@@ -246,6 +250,14 @@ def _process_document(document_id: str, user_id: str, filename: str, path: str) 
             if Path(path).suffix.lower() == ".pdf":
                 raise ValueError("No text found in PDF; it may be scanned or image-only.")
             raise ValueError("No text found in document.")
+        with get_connection() as connection:
+            document_exists = connection.execute(
+                "SELECT 1 FROM documents WHERE id = ? AND user_id = ?",
+                (document_id, user_id),
+            ).fetchone()
+        if document_exists is None:
+            delete_uploaded_document_chunks(document_id, user_id)
+            return
         set_uploaded_document_status(document_id, "ready")
     except Exception as exc:
         reason = str(exc).strip() or "Document processing failed."
@@ -309,3 +321,68 @@ def list_user_documents(user_id: str) -> list[dict]:
             (user_id,),
         ).fetchall()
     return [_public_document(row) for row in rows]
+
+
+def _user_upload_directory(user_id: str) -> Path:
+    upload_root = UPLOAD_DIRECTORY.resolve()
+    user_directory = (upload_root / user_id).resolve()
+    if user_directory.parent != upload_root:
+        raise RuntimeError("User upload directory is outside the configured upload directory.")
+    return user_directory
+
+
+def _document_file_path(row, user_id: str) -> Path | None:
+    if not row["file_path"]:
+        return None
+    user_directory = _user_upload_directory(user_id)
+    path = Path(os.path.abspath(row["file_path"]))
+    if user_directory not in path.parents or user_directory not in path.resolve().parents:
+        raise RuntimeError("Document file is outside the user's upload directory.")
+    return path
+
+
+def _delete_document_record(row, user_id: str) -> None:
+    path = _document_file_path(row, user_id)
+    delete_uploaded_document_chunks(row["id"], user_id)
+    if path is not None:
+        path.unlink(missing_ok=True)
+    with get_connection() as connection:
+        connection.execute(
+            "DELETE FROM documents WHERE id = ? AND user_id = ?",
+            (row["id"], user_id),
+        )
+        connection.commit()
+
+
+def delete_user_document(user_id: str, document_id: str) -> bool:
+    """Delete an owned upload and its vector chunks; unknown or foreign IDs are hidden."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT id, user_id, file_path FROM documents WHERE id = ? AND user_id = ?",
+            (document_id, user_id),
+        ).fetchone()
+    if row is None:
+        return False
+    _delete_document_record(row, user_id)
+    return True
+
+
+def delete_all_user_documents(user_id: str) -> int:
+    """Remove indexed uploads, stored files, and any orphan chunks/files for one account."""
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT id, user_id, file_path FROM documents WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+    for row in rows:
+        _delete_document_record(row, user_id)
+
+    delete_all_user_document_chunks(user_id)
+    user_directory = _user_upload_directory(user_id)
+    if user_directory.exists():
+        for path in user_directory.iterdir():
+            if path.is_dir() and not path.is_symlink():
+                raise RuntimeError("Unexpected subdirectory in user upload storage.")
+            path.unlink()
+        user_directory.rmdir()
+    return len(rows)

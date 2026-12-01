@@ -30,12 +30,17 @@ try:
         get_optional_current_user,
     )
     from ChatBot.chatbot import chat_once
-    from ChatBot.database import initialize_database
+    from ChatBot.database import (
+        initialize_database,
+        delete_user_account,
+    )
     from ChatBot.document_service import (
         ALLOWED_EXTENSIONS,
         MAX_UPLOAD_SIZE_MB,
         OCR_ENABLED,
         list_user_documents,
+        delete_user_document,
+        delete_all_user_documents,
         upload_documents,
     )
     from ChatBot.knowledge_base import build_index
@@ -48,12 +53,17 @@ except ImportError:
         get_optional_current_user,
     )
     from chatbot import chat_once
-    from database import initialize_database
+    from database import (
+        initialize_database,
+        delete_user_account,
+    )
     from document_service import (
         ALLOWED_EXTENSIONS,
         MAX_UPLOAD_SIZE_MB,
         OCR_ENABLED,
         list_user_documents,
+        delete_user_document,
+        delete_all_user_documents,
         upload_documents,
     )
     from knowledge_base import build_index
@@ -205,6 +215,15 @@ def current_user(user: dict = Depends(get_current_user)):
     return user
 
 
+@app.delete("/api/auth/me")
+def delete_my_account(user: dict = Depends(get_current_user)):
+    """Delete the signed-in account and its documents, chunks, and chat history."""
+    delete_all_user_documents(user["id"])
+    if not delete_user_account(user["id"]):
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return {"deleted": True}
+
+
 @app.post("/api/documents/upload", status_code=202)
 async def upload_user_documents(
     background_tasks: BackgroundTasks,
@@ -225,6 +244,14 @@ async def upload_user_documents(
 def get_user_documents(user: dict = Depends(get_current_user)):
     """Expose only the signed-in account's upload metadata and processing state."""
     return list_user_documents(user["id"])
+
+
+@app.delete("/api/documents/{document_id}")
+def delete_user_document_route(document_id: str, user: dict = Depends(get_current_user)):
+    """Delete one document only when it belongs to the signed-in account."""
+    if not delete_user_document(user["id"], document_id):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return {"deleted": True, "document_id": document_id}
 
 
 @app.get("/api/documents/supported-types")

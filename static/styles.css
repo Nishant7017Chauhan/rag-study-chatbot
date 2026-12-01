@@ -88,6 +88,7 @@ button { cursor: pointer; }
 .auth-actions button:first-child, .document-primary-button { border-color: var(--green); color: white; background: var(--green); }
 .auth-actions button:disabled, .document-primary-button:disabled { opacity: .6; cursor: wait; }
 .document-actions { color: var(--muted); font-size: 10px; }
+.document-delete-button, .document-danger-button { color: #a33; border-color: #e4caca; }
 .upload-controls { margin-top: 14px; }
 .upload-controls > span { color: var(--muted); font-size: 10px; }
 .upload-progress { width: 100%; height: 7px; margin-top: 12px; accent-color: var(--green); }
@@ -97,7 +98,7 @@ button { cursor: pointer; }
 .document-list { display: grid; gap: 7px; padding: 0; margin: 12px 0 0; list-style: none; }
 .document-list:empty { display: none; }
 .document-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: white; }
-.document-name { overflow: hidden; color: var(--ink); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.document-name { flex: 1; min-width: 0; overflow: hidden; color: var(--ink); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .document-detail { flex: 0 0 auto; color: var(--muted); font-family: "DM Mono", monospace; font-size: 9px; }
 .document-error { display: block; margin-top: 4px; color: #a33; font-family: "Manrope", sans-serif; font-size: 9px; white-space: normal; }
 @media (max-width: 700px) { .documents-panel { padding: 14px; margin-top: 12px; }.documents-heading { align-items: flex-start; }.documents-heading h2 { font-size: 13px; }.auth-actions { flex: 1 0 100%; }.auth-actions button { flex: 1; }.upload-controls { flex-wrap: wrap; }.upload-controls > span { flex-basis: 100%; }.document-actions { flex-wrap: wrap; justify-content: flex-end; }.document-row { align-items: flex-start; } }
