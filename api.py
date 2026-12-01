@@ -175,8 +175,16 @@ class ChatRequest(BaseModel):
     )
 
 
+class ChatCitation(BaseModel):
+    filename: str
+    page_number: int | None = None
+    slide_number: int | None = None
+
+
 class ChatResponse(BaseModel):
     reply: str
+    sources: list[str]
+    citations: list[ChatCitation] = Field(default_factory=list)
     session_id: str
     history_length: int
 
@@ -329,8 +337,8 @@ def chat(
 
     history = _sessions.get(request.session_id, [])
     try:
-        reply, updated_history = chat_once(
-            message, history, user_id=user["id"] if user else None
+        reply, updated_history, sources, citations = chat_once(
+            message, history, user_id=user["id"] if user else None, return_citations=True
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -339,6 +347,8 @@ def chat(
     _save_sessions()
     return ChatResponse(
         reply=reply,
+        sources=sources,
+        citations=citations,
         session_id=request.session_id,
         history_length=len(updated_history),
     )

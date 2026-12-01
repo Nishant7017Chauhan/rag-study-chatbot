@@ -92,11 +92,26 @@ async function deleteSession(targetSessionId) {
 refreshHistory().catch(() => renderHistory([]));
 setupPromptButtons();
 
-function addMessage(role, text) {
+function addMessage(role, text, sources = [], citations = []) {
   const message = document.createElement("div");
   message.className = `message ${role}`;
   message.innerHTML = `<div class="avatar">${role === "user" ? "YOU" : "AI"}</div><div class="bubble"></div>`;
   message.querySelector(".bubble").textContent = text;
+  const citationLabels = citations.map((citation) => {
+    const location = citation.slide_number
+      ? `slide ${citation.slide_number}`
+      : citation.page_number
+        ? `page ${citation.page_number}`
+        : "";
+    return location ? `${citation.filename} (${location})` : citation.filename;
+  });
+  const sourceLabels = citationLabels.length ? citationLabels : sources;
+  if (role === "assistant" && sourceLabels.length) {
+    const sourceList = document.createElement("div");
+    sourceList.className = "message-sources";
+    sourceList.textContent = `Source${sourceLabels.length === 1 ? "" : "s"}: ${sourceLabels.join(", ")}`;
+    message.querySelector(".bubble").appendChild(sourceList);
+  }
   messages.appendChild(message);
   messages.scrollTop = messages.scrollHeight;
 }
@@ -398,7 +413,7 @@ async function sendMessage(message) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "The assistant could not answer.");
-    addMessage("assistant", data.reply);
+    addMessage("assistant", data.reply, data.sources || [], data.citations || []);
   } catch (error) {
     addMessage("assistant", `Connection error: ${error.message}`);
   } finally {

@@ -74,6 +74,7 @@ button { cursor: pointer; }
 .header-actions { display: flex; align-items: center; gap: 18px; }.top-new-chat { display: flex; align-items: center; gap: 6px; padding: 8px 11px; border: 1px solid #d6d6d6; border-radius: 7px; color: #4f4f4f; background: #fff; font-size: 11px; }.top-new-chat:hover { background: #f3f3f3; }.top-new-chat svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .messages { width: min(100%, 760px); padding: 70px 0 30px; margin: 0 auto; }.welcome-message { display: block; text-align: center; }.welcome-number { display: none; }.welcome-message h2 { margin-top: 12px; font-size: 30px; }.welcome-copy { max-width: 480px; margin: 0 auto; }.quick-prompts { justify-content: center; }.quick-prompts button { background: #fafafa; }
 .message { max-width: 100%; }.bubble { background: #f2f2f2; }.user .bubble { background: #e9f1eb; color: var(--ink); }
+.message-sources { padding-top: 10px; margin-top: 10px; border-top: 1px solid #dcdcdc; color: var(--muted); font-family: "DM Mono", monospace; font-size: 9px; line-height: 1.5; }
 .composer { width: min(100%, 760px); margin: auto; border-color: #cfcfcf; box-shadow: var(--shadow); }
 @media (max-width: 700px) { .sidebar { padding: 16px 14px; }.chat-panel { padding: 20px 14px 16px; }.messages { padding-top: 48px; }.welcome-message h2 { font-size: 22px; } }
 

@@ -14,8 +14,17 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "app.sqlite3")
     database.initialize_database()
 
-    def fake_chat_once(message, history, user_id, return_sources=False):
+    def fake_chat_once(
+        message, history, user_id, return_sources=False, return_citations=False
+    ):
         updated_history = [*history, f"User: {message}", "Assistant: test reply"]
+        if return_citations:
+            return (
+                "test reply",
+                updated_history,
+                ["sample.pdf, page 2"],
+                [{"filename": "sample.pdf", "page_number": 2, "slide_number": None}],
+            )
         if return_sources:
             return "test reply", updated_history, []
         return "test reply", updated_history
@@ -58,6 +67,9 @@ def test_user_cannot_read_or_delete_another_users_session(client):
         json={"message": "private message", "session_id": session_id},
     )
     assert response.status_code == 200
+    assert response.json()["citations"] == [
+        {"filename": "sample.pdf", "page_number": 2, "slide_number": None}
+    ]
 
     assert client.get("/history", headers=other_headers).json() == []
     assert client.get(

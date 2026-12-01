@@ -278,11 +278,21 @@ def search_user_documents(query: str, user_id: str, top_k: int = 3) -> list[dict
 def build_vector_index(knowledge_dir: str | None = None, chunk_size: int = 400, overlap: int = 80) -> list[dict]:
     chunks = []
     for path in iter_documents(knowledge_dir):
-        content = extract_text(path)
         source = str(path.relative_to(BASE_DIR)).replace("\\", "/") if path.is_relative_to(BASE_DIR) else str(path).replace("\\", "/")
-        for index, text in enumerate(chunk_text(content, chunk_size, overlap)):
-            digest = hashlib.sha1(f"{source}:{index}:{text}".encode()).hexdigest()
-            chunks.append({"id": digest, "source": source, "text": text, "chunk_index": index})
+        chunk_index = 0
+        for page_number, content in extract_document_pages(path):
+            for text in chunk_text(content, chunk_size, overlap):
+                digest = hashlib.sha1(f"{source}:{chunk_index}:{text}".encode()).hexdigest()
+                chunks.append(
+                    {
+                        "id": digest,
+                        "source": source,
+                        "text": text,
+                        "chunk_index": chunk_index,
+                        "page_number": page_number,
+                    }
+                )
+                chunk_index += 1
 
     try:
         collection = _chroma_collection()
@@ -294,7 +304,14 @@ def build_vector_index(knowledge_dir: str | None = None, chunk_size: int = 400, 
         collection.add(
             ids=[chunk["id"] for chunk in chunks],
             documents=[chunk["text"] for chunk in chunks],
-            metadatas=[{"source": chunk["source"], "chunk_index": chunk["chunk_index"]} for chunk in chunks],
+            metadatas=[
+                {
+                    "source": chunk["source"],
+                    "chunk_index": chunk["chunk_index"],
+                    "page_number": chunk["page_number"],
+                }
+                for chunk in chunks
+            ],
         )
     state_path = Path(DEFAULT_VECTOR_DIR) / "index_state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -311,4 +328,12 @@ def search_vector_store(query: str, top_k: int = 3) -> list[dict]:
     result = collection.query(query_texts=[query], n_results=top_k)
     documents = result.get("documents", [[]])[0]
     metadatas = result.get("metadatas", [[]])[0]
-    return [{"text": text, "source": meta.get("source", "unknown"), "chunk_index": meta.get("chunk_index", 0)} for text, meta in zip(documents, metadatas)]
+    return [
+        {
+            "text": text,
+            "source": meta.get("source", "unknown"),
+            "chunk_index": meta.get("chunk_index", 0),
+            "page_number": meta.get("page_number", 0),
+        }
+        for text, meta in zip(documents, metadatas)
+    ]

@@ -33,9 +33,13 @@ def ensure_index(knowledge_dir: str | None = None, index_path: str | None = None
     if force or not path.exists():
         return build_index(knowledge_dir=knowledge_dir, index_path=index_path, chunk_size=chunk_size, overlap=overlap, force=force)
 
+    chunks = load_index(index_path)
+    if chunks and any("page_number" not in chunk for chunk in chunks):
+        return build_index(knowledge_dir=knowledge_dir, index_path=index_path, chunk_size=chunk_size, overlap=overlap, force=force)
+
     knowledge_path = Path(knowledge_dir or DEFAULT_KNOWLEDGE_DIR)
     if not knowledge_path.exists():
-        return load_index(index_path)
+        return chunks
 
     index_mtime = path.stat().st_mtime if path.exists() else 0
     newest_source_mtime = 0
@@ -45,4 +49,4 @@ def ensure_index(knowledge_dir: str | None = None, index_path: str | None = None
     if newest_source_mtime > index_mtime:
         return build_index(knowledge_dir=knowledge_dir, index_path=index_path, chunk_size=chunk_size, overlap=overlap, force=force)
 
-    return load_index(index_path)
+    return chunks

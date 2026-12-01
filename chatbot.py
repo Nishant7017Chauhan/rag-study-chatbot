@@ -1,12 +1,13 @@
 import time
 import textwrap
+import re
 
 try:
     from ChatBot.config import MODELS, get_client
-    from ChatBot.rag_pipeline import get_rag_context
+    from ChatBot.rag_pipeline import get_rag_context_with_sources
 except ImportError:
     from config import MODELS, get_client
-    from rag_pipeline import get_rag_context
+    from rag_pipeline import get_rag_context_with_sources
 
 
 def _format_output(title, text):
@@ -65,8 +66,12 @@ def _augment_prompt(history_text, user_input, retrieved_context):
 
 
 def chat_once(
-    user_input: str, history: list[str] | None = None, user_id: str | None = None
-) -> tuple[str, list[str]]:
+    user_input: str,
+    history: list[str] | None = None,
+    user_id: str | None = None,
+    return_sources: bool = False,
+    return_citations: bool = False,
+) -> tuple[str, list[str]] | tuple[str, list[str], list[str]] | tuple[str, list[str], list[str], list[dict]]:
     """Run one chat turn. Returns (assistant_reply, updated_history)."""
     if history is None:
         history = []
@@ -74,12 +79,20 @@ def chat_once(
     history = list(history)
     history.append(f"User: {user_input}")
     history_text = _build_history_text(history[:-1])
-    retrieved_context = get_rag_context(
-        user_input, top_k=2, include_live_context=False, user_id=user_id
+    retrieved_context, citations = get_rag_context_with_sources(
+        user_input, include_live_context=False, user_id=user_id
     )
     augmented_prompt = _augment_prompt(history_text, user_input, retrieved_context)
     reply = _ask_model(augmented_prompt)
     history.append(f"Assistant: {reply}")
+    if return_sources or return_citations:
+        sources = []
+        for source in re.findall(r"^\[([^\]\n]+)\]", retrieved_context, re.MULTILINE):
+            if source not in {"RETRIEVED_KNOWLEDGE", "LIVE_CONTEXT"} and source not in sources:
+                sources.append(source)
+        if return_citations:
+            return reply, history, sources, citations
+        return reply, history, sources
     return reply, history
 
 

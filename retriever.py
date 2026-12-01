@@ -1,6 +1,7 @@
 import math
 import re
 from collections import Counter
+from pathlib import Path
 
 try:
     from ChatBot.knowledge_base import ensure_index
@@ -52,22 +53,50 @@ def _score_chunk(query_tokens, chunk, idf):
     return score
 
 
-def retrieve_context(
+def _chunk_location(chunk):
+    page_number = chunk.get("page_number")
+    if not page_number:
+        return ""
+    source = str(chunk.get("source", ""))
+    extension = source.replace("\\", "/").rsplit(".", 1)[-1].lower()
+    label = "slide" if extension == "pptx" else "page"
+    return f", {label} {page_number}"
+
+
+def _render_chunk(chunk):
+    source = chunk.get("source", "unknown")
+    return f"[{source}{_chunk_location(chunk)}]\n{chunk['text']}"
+
+
+def _citation_for_chunk(chunk):
+    source = str(chunk.get("source", "unknown"))
+    filename = Path(source.replace("\\", "/")).name or source
+    page_number = chunk.get("page_number") or None
+    citation = {"filename": filename, "page_number": None, "slide_number": None}
+    if page_number:
+        extension = source.replace("\\", "/").rsplit(".", 1)[-1].lower()
+        field = "slide_number" if extension == "pptx" else "page_number"
+        citation[field] = page_number
+    return citation
+
+
+def retrieve_context_with_sources(
     query: str,
     top_k: int = 3,
     knowledge_dir: str | None = None,
     index_path: str | None = None,
     user_id: str | None = None,
-):
+) -> tuple[str, list[dict]]:
     shared_context = ""
     no_relevant_shared_chunks = False
+    citations = []
+    ranked = []
     try:
         ensure_index(knowledge_dir=knowledge_dir, index_path=index_path)
         ranked = search_vector_store(query, top_k=top_k)
         if ranked:
-            shared_context = "\n\n".join(
-                f"[{chunk['source']}]\n{chunk['text']}" for chunk in ranked
-            )
+            shared_context = "\n\n".join(_render_chunk(chunk) for chunk in ranked)
+            citations.extend(_citation_for_chunk(chunk) for chunk in ranked)
     except RuntimeError:
         pass
 
@@ -85,22 +114,47 @@ def retrieve_context(
 
                 ranked = sorted(scored_chunks, key=lambda item: item[0], reverse=True)[:top_k]
                 shared_context = "\n\n".join(
-                    f"[{chunk['source']}]\n{chunk['text']}" for _, chunk in ranked
+                    _render_chunk(chunk) for _, chunk in ranked
                 )
+                citations.extend(_citation_for_chunk(chunk) for _, chunk in ranked)
                 no_relevant_shared_chunks = not bool(ranked)
 
     user_context = ""
     if user_id:
         chunks = search_user_documents(query, user_id=user_id, top_k=top_k)
-        rendered = []
-        for chunk in chunks:
-            page = f", page {chunk['page_number']}" if chunk["page_number"] else ""
-            rendered.append(f"[{chunk['source']}{page}]\n{chunk['text']}")
-        user_context = "\n\n".join(rendered)
+        user_context = "\n\n".join(_render_chunk(chunk) for chunk in chunks)
+        citations.extend(_citation_for_chunk(chunk) for chunk in chunks)
 
     contexts = [context for context in (shared_context, user_context) if context]
     if contexts:
-        return "\n\n".join(contexts)
-    if no_relevant_shared_chunks:
-        return "No relevant knowledge found."
-    return "No indexed knowledge available."
+        context = "\n\n".join(contexts)
+    elif no_relevant_shared_chunks:
+        context = "No relevant knowledge found."
+    else:
+        context = "No indexed knowledge available."
+
+    unique_citations = []
+    seen_citations = set()
+    for citation in citations:
+        key = tuple(citation.items())
+        if key not in seen_citations:
+            seen_citations.add(key)
+            unique_citations.append(citation)
+    return context, unique_citations
+
+
+def retrieve_context(
+    query: str,
+    top_k: int = 3,
+    knowledge_dir: str | None = None,
+    index_path: str | None = None,
+    user_id: str | None = None,
+) -> str:
+    context, _ = retrieve_context_with_sources(
+        query,
+        top_k=top_k,
+        knowledge_dir=knowledge_dir,
+        index_path=index_path,
+        user_id=user_id,
+    )
+    return context

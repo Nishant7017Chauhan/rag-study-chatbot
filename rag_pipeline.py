@@ -1,18 +1,53 @@
+import os
+
 try:
-    from ChatBot.retriever import retrieve_context
+    from ChatBot.retriever import retrieve_context_with_sources
     from ChatBot.live_data import get_live_context
 except ImportError:  # pragma: no cover - fallback for direct script execution
-    from retriever import retrieve_context
+    from retriever import retrieve_context_with_sources
     from live_data import get_live_context
+
+
+def _read_top_k() -> int:
+    raw_value = os.getenv("TOP_K", "4")
+    try:
+        top_k = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError("TOP_K must be a positive integer.") from exc
+    if top_k < 1:
+        raise RuntimeError("TOP_K must be a positive integer.")
+    return top_k
+
+
+TOP_K = _read_top_k()
 
 
 def get_rag_context(
     user_query: str,
-    top_k: int = 2,
+    top_k: int | None = None,
     include_live_context: bool = False,
     user_id: str | None = None,
 ) -> str:
-    retrieved_chunks = retrieve_context(user_query, top_k=top_k, user_id=user_id)
+    context, _ = get_rag_context_with_sources(
+        user_query,
+        top_k=top_k,
+        include_live_context=include_live_context,
+        user_id=user_id,
+    )
+    return context
+
+
+def get_rag_context_with_sources(
+    user_query: str,
+    top_k: int | None = None,
+    include_live_context: bool = False,
+    user_id: str | None = None,
+) -> tuple[str, list[dict]]:
+    retrieved_chunks, citations = retrieve_context_with_sources(
+        user_query,
+        top_k=TOP_K if top_k is None else top_k,
+        user_id=user_id,
+    )
     live_context = get_live_context() if include_live_context else ""
 
     sections = []
@@ -23,5 +58,5 @@ def get_rag_context(
         sections.append("[LIVE_CONTEXT]\n" + live_context)
 
     if sections:
-        return "\n\n".join(sections)
-    return "No additional context available."
+        return "\n\n".join(sections), citations
+    return "No additional context available.", citations

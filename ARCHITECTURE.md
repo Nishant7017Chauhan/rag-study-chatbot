@@ -45,7 +45,9 @@ Uploads use the existing Gemini `gemini-embedding-001` embedding model and a sep
 
 The extractor registry is in `document_extractors.py`. XLSX uses `openpyxl`, HTML uses BeautifulSoup, and RTF uses `striprtf`. Legacy DOC conversion requires LibreOffice installed locally (or `LIBREOFFICE_PATH` set to its executable). Optional image OCR uses the `pytesseract` Python package plus the Tesseract OCR system executable; set `OCR_ENABLED=true` and `TESSERACT_CMD` if the executable is not on `PATH`. Scanned PDFs currently fail with a clear no-text reason; image OCR is for standalone image uploads.
 
-Optional environment settings: `APP_DATABASE_PATH`, `DOCUMENT_UPLOAD_DIR`, `MAX_UPLOAD_SIZE_MB`, `MAX_DOCS_PER_USER`, `MAX_USER_STORAGE_MB`, `DOCUMENT_CHUNK_SIZE`, `DOCUMENT_CHUNK_OVERLAP`, `USER_DOCUMENT_COLLECTION`, `ADMIN_EMAILS`, and `ENABLE_ORPHAN_CLEANUP`.
+`/chat` returns legacy `sources` labels plus structured `citations` with the source filename and page or slide number when available. The chat UI displays these citations under each answer. Shared PDF and PPTX indexing retains page/slide metadata; set `TOP_K` to configure the number of shared and per-user chunks retrieved per chat turn (default 4).
+
+Optional environment settings: `APP_DATABASE_PATH`, `DOCUMENT_UPLOAD_DIR`, `MAX_UPLOAD_SIZE_MB`, `MAX_DOCS_PER_USER`, `MAX_USER_STORAGE_MB`, `DOCUMENT_CHUNK_SIZE`, `DOCUMENT_CHUNK_OVERLAP`, `USER_DOCUMENT_COLLECTION`, `ADMIN_EMAILS`, `ENABLE_ORPHAN_CLEANUP`, and `TOP_K`.
 
 Development responses disable browser caching for fresh UI assets. Set `APP_ENV=production` in production to preserve normal HTTP caching behavior; `APP_ENV` defaults to `development`.
 
