@@ -43,6 +43,20 @@ def test_admin_emails_load_from_dotenv(api_client, monkeypatch, tmp_path):
     }
 
 
+def test_ingest_openapi_advertises_bearer_auth(api_client):
+    _, api = api_client
+    schema = api.app.openapi()
+    bearer_schemes = {
+        name
+        for name, scheme in schema.get("components", {}).get("securitySchemes", {}).items()
+        if scheme.get("type") == "http" and scheme.get("scheme") == "bearer"
+    }
+
+    assert bearer_schemes
+    requirements = schema["paths"]["/ingest"]["post"].get("security", [])
+    assert any(bearer_schemes.intersection(requirement) for requirement in requirements)
+
+
 def test_ingest_requires_admin_and_runs_for_admin(api_client, monkeypatch):
     client, api = api_client
     monkeypatch.setattr(api, "_admin_emails", {"admin@example.com"})

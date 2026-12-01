@@ -12,7 +12,8 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import Header, HTTPException
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 try:
     from ChatBot.database import get_connection
@@ -22,6 +23,7 @@ except ImportError:  # pragma: no cover
 TOKEN_LIFETIME_SECONDS = 12 * 60 * 60
 PASSWORD_ITERATIONS = 310_000
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _secret_key() -> bytes:
@@ -158,23 +160,26 @@ def _user_from_token(token: str) -> dict:
     return {"id": user["id"], "email": user["email"]}
 
 
-def get_optional_current_user(authorization: str | None = Header(default=None)) -> dict | None:
+def get_optional_current_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> dict | None:
     """Allow existing public chat usage while validating supplied bearer credentials."""
+    authorization = request.headers.get("authorization")
     if authorization is None:
         return None
-    scheme, separator, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not separator or not token:
+    # Keep malformed supplied headers at 401 while anonymous chat remains allowed.
+    if credentials is None:
         raise HTTPException(
             status_code=401,
             detail="Use a valid Bearer access token.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return _user_from_token(token)
+    return _user_from_token(credentials.credentials)
 
 
-def get_current_user(authorization: str | None = Header(default=None)) -> dict:
+def get_current_user(user: dict | None = Depends(get_optional_current_user)) -> dict:
     """Require an account identity wherever document data is accessed."""
-    user = get_optional_current_user(authorization)
     if user is None:
         raise HTTPException(
             status_code=401,
