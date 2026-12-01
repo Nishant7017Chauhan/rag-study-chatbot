@@ -27,7 +27,7 @@ flowchart LR
 1. Place files in `ChatBot/data/` (including subfolders such as `knowledge/` or `HTML/`).
 2. Install dependencies with `pip install -r ChatBot/requirements.txt`.
 3. Set `GEMINI_API_KEY` or add it to `ChatBot/.env`.
-4. Run `python -m ChatBot.ingest`, or call `POST /ingest` after starting the API.
+4. Run `python -m ChatBot.ingest`, or call `POST /ingest` with an admin bearer token. Set the comma-separated admin email allowlist with `ADMIN_EMAILS`; overlapping API ingests are rejected.
 5. Chroma persists embeddings and metadata in `ChatBot/data/chroma/`; the legacy JSON export remains in `ChatBot/data/knowledge_index.json`.
 6. Each `/chat` request embeds the question, performs cosine similarity search, and adds the top chunks to the existing Gemini prompt.
 
@@ -43,7 +43,7 @@ Uploads use the existing Gemini `gemini-embedding-001` embedding model and a sep
 
 The extractor registry is in `document_extractors.py`. XLSX uses `openpyxl`, HTML uses BeautifulSoup, and RTF uses `striprtf`. Legacy DOC conversion requires LibreOffice installed locally (or `LIBREOFFICE_PATH` set to its executable). Optional image OCR uses the `pytesseract` Python package plus the Tesseract OCR system executable; set `OCR_ENABLED=true` and `TESSERACT_CMD` if the executable is not on `PATH`. Scanned PDFs currently fail with a clear no-text reason; image OCR is for standalone image uploads.
 
-Optional environment settings: `APP_DATABASE_PATH`, `DOCUMENT_UPLOAD_DIR`, `MAX_UPLOAD_SIZE_MB`, `DOCUMENT_CHUNK_SIZE`, `DOCUMENT_CHUNK_OVERLAP`, and `USER_DOCUMENT_COLLECTION`.
+Optional environment settings: `APP_DATABASE_PATH`, `DOCUMENT_UPLOAD_DIR`, `MAX_UPLOAD_SIZE_MB`, `DOCUMENT_CHUNK_SIZE`, `DOCUMENT_CHUNK_OVERLAP`, `USER_DOCUMENT_COLLECTION`, and `ADMIN_EMAILS`.
 
 Development responses disable browser caching for fresh UI assets. Set `APP_ENV=production` in production to preserve normal HTTP caching behavior; `APP_ENV` defaults to `development`.
 

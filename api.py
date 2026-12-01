@@ -13,6 +13,7 @@ Interactive docs:
 
 import json
 import os
+import threading
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile
@@ -63,6 +64,12 @@ app = FastAPI(
     version="1.0.0",
 )
 _app_environment = os.getenv("APP_ENV", "development").strip().lower()
+_admin_emails = {
+    email.strip().casefold()
+    for email in os.getenv("ADMIN_EMAILS", "").split(",")
+    if email.strip()
+}
+_ingest_lock = threading.Lock()
 
 
 @app.middleware("http")
@@ -215,13 +222,21 @@ def get_supported_document_types():
 
 
 @app.post("/ingest")
-def ingest():
+def ingest(user: dict = Depends(get_current_user)):
     """Scan KNOWLEDGE_DIR and rebuild the persistent vector collection."""
+    if user["email"].strip().casefold() not in _admin_emails:
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    # Reject overlapping work instead of tying up request threads while waiting.
+    if not _ingest_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Ingest is already running.")
     try:
-        chunks = build_index(force=True)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-    return {"status": "ok", "chunks_indexed": len(chunks)}
+        try:
+            chunks = build_index(force=True)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {"status": "ok", "chunks_indexed": len(chunks)}
+    finally:
+        _ingest_lock.release()
 
 
 @app.post("/chat", response_model=ChatResponse)
