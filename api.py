@@ -14,7 +14,9 @@ Interactive docs:
 import json
 import os
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import AsyncGenerator
 
 from fastapi import (
     BackgroundTasks,
@@ -53,6 +55,7 @@ try:
         list_user_documents,
         delete_user_document,
         delete_all_user_documents,
+        cleanup_orphaned_uploads,
         upload_documents,
     )
     from ChatBot.knowledge_base import build_index
@@ -80,14 +83,23 @@ except ImportError:
         list_user_documents,
         delete_user_document,
         delete_all_user_documents,
+        cleanup_orphaned_uploads,
         upload_documents,
     )
     from knowledge_base import build_index
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    cleanup_orphaned_uploads()
+    yield
+
 
 app = FastAPI(
     title="Gemini Chatbot API",
     description="Backend API for the RAG chatbot",
     version="1.0.0",
+    lifespan=lifespan,
 )
 _app_environment = os.getenv("APP_ENV", "development").strip().lower()
 

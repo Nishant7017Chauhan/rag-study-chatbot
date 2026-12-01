@@ -420,3 +420,54 @@ def delete_all_user_documents(user_id: str) -> int:
             path.unlink()
         user_directory.rmdir()
     return len(rows)
+
+
+def _stored_upload_files(directory: Path) -> list[Path]:
+    files = []
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            path = Path(entry.path)
+            if entry.is_symlink():
+                if not entry.is_dir(follow_symlinks=True):
+                    files.append(path)
+            elif entry.is_file(follow_symlinks=False):
+                files.append(path)
+            elif entry.is_dir(follow_symlinks=False):
+                files.extend(_stored_upload_files(path))
+    return files
+
+
+def cleanup_orphaned_uploads() -> tuple[int, int]:
+    """Remove untracked upload files and fail processing interrupted by a restart."""
+    upload_root = Path(os.path.abspath(UPLOAD_DIRECTORY))
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT file_path FROM documents WHERE file_path <> ''"
+        ).fetchall()
+        registered_paths = {
+            Path(os.path.abspath(row["file_path"]))
+            for row in rows
+        }
+        cursor = connection.execute(
+            "UPDATE documents SET status = 'failed', "
+            "error = 'Processing was interrupted by an application restart.' "
+            "WHERE status = 'processing'"
+        )
+        connection.commit()
+        failed_count = cursor.rowcount
+
+    removed_count = 0
+    if upload_root.exists():
+        if not upload_root.is_dir():
+            raise RuntimeError("The configured document upload path is not a directory.")
+        for path in _stored_upload_files(upload_root):
+            if Path(os.path.abspath(path)) not in registered_paths:
+                path.unlink(missing_ok=True)
+                removed_count += 1
+
+    logger.info(
+        "Upload startup cleanup removed %d orphaned files and marked %d documents failed.",
+        removed_count,
+        failed_count,
+    )
+    return removed_count, failed_count

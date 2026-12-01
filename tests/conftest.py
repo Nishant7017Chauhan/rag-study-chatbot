@@ -2,12 +2,13 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def reset_auth_rate_limit_state():
-    from ChatBot import auth
+def isolate_auth_and_upload_state(monkeypatch, tmp_path):
+    from ChatBot import auth, document_service
 
     with auth._auth_attempts_lock:
         auth._auth_attempts.clear()
         auth._last_auth_attempt_cleanup = 0.0
+    monkeypatch.setattr(document_service, "UPLOAD_DIRECTORY", tmp_path / "user_documents")
     yield
     with auth._auth_attempts_lock:
         auth._auth_attempts.clear()
