@@ -229,6 +229,26 @@ def delete_all_user_document_chunks(user_id: str) -> int:
     return _delete_user_document_chunks(where={"user_id": user_id})
 
 
+def cleanup_orphaned_user_document_chunks(
+    valid_document_ids: set[str], delete: bool = False
+) -> int:
+    """Find upload chunks whose document no longer exists in SQLite."""
+    collection = _user_documents_collection()
+    result = collection.get(include=["metadatas"])
+    metadatas = result.get("metadatas") or []
+    orphan_ids = [
+        chunk_id
+        for chunk_id, metadata in zip(result.get("ids", []), metadatas)
+        if metadata
+        and metadata.get("document_id")
+        and metadata["document_id"] not in valid_document_ids
+    ]
+    if delete and orphan_ids:
+        collection.delete(ids=orphan_ids)
+        search_user_documents.cache_clear()
+    return len(orphan_ids)
+
+
 @lru_cache(maxsize=128)
 def search_user_documents(query: str, user_id: str, top_k: int = 3) -> list[dict]:
     """Enforce account isolation inside the vector query, not after ranking."""

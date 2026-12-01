@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,7 @@ try:
     from ChatBot.vector_store import (
         delete_all_user_document_chunks,
         delete_uploaded_document_chunks,
+        cleanup_orphaned_user_document_chunks,
         index_uploaded_document,
         set_uploaded_document_status,
     )
@@ -36,6 +38,7 @@ except ImportError:  # pragma: no cover
     from vector_store import (
         delete_all_user_document_chunks,
         delete_uploaded_document_chunks,
+        cleanup_orphaned_user_document_chunks,
         index_uploaded_document,
         set_uploaded_document_status,
     )
@@ -57,6 +60,11 @@ MAX_USER_STORAGE_BYTES = MAX_USER_STORAGE_MB * 1024 * 1024
 UPLOAD_DIRECTORY = Path(
     os.getenv("DOCUMENT_UPLOAD_DIR", Path(BASE_DIR) / "data" / "user_documents")
 )
+_cleanup_flag = os.getenv("ENABLE_ORPHAN_CLEANUP", "false").strip().casefold()
+if _cleanup_flag not in {"true", "false"}:
+    raise RuntimeError("ENABLE_ORPHAN_CLEANUP must be true or false.")
+ENABLE_ORPHAN_CLEANUP = _cleanup_flag == "true"
+STAGING_FILE_GRACE_SECONDS = 300
 
 
 def _clean_filename(filename: str | None) -> str:
@@ -438,36 +446,79 @@ def _stored_upload_files(directory: Path) -> list[Path]:
 
 
 def cleanup_orphaned_uploads() -> tuple[int, int]:
-    """Remove untracked upload files and fail processing interrupted by a restart."""
+    """Log orphan candidates by default; delete them only when explicitly enabled."""
     upload_root = Path(os.path.abspath(UPLOAD_DIRECTORY))
+    removed_count = 0
+    deleted_chunk_count = 0
+    candidate_count = 0
     with get_connection() as connection:
-        rows = connection.execute(
-            "SELECT file_path FROM documents WHERE file_path <> ''"
-        ).fetchall()
+        # Serialize cleanup with upload registration, which also uses BEGIN IMMEDIATE.
+        connection.execute("BEGIN IMMEDIATE")
+        rows = connection.execute("SELECT id, file_path FROM documents").fetchall()
+        valid_document_ids = {row["id"] for row in rows}
         registered_paths = {
             Path(os.path.abspath(row["file_path"]))
             for row in rows
+            if row["file_path"]
         }
         cursor = connection.execute(
             "UPDATE documents SET status = 'failed', "
             "error = 'Processing was interrupted by an application restart.' "
             "WHERE status = 'processing'"
         )
-        connection.commit()
         failed_count = cursor.rowcount
 
-    removed_count = 0
-    if upload_root.exists():
-        if not upload_root.is_dir():
-            raise RuntimeError("The configured document upload path is not a directory.")
-        for path in _stored_upload_files(upload_root):
-            if Path(os.path.abspath(path)) not in registered_paths:
+        orphan_paths = []
+        if upload_root.exists():
+            if not upload_root.is_dir():
+                raise RuntimeError("The configured document upload path is not a directory.")
+            for path in _stored_upload_files(upload_root):
+                if Path(os.path.abspath(path)) in registered_paths:
+                    continue
+                if path.name.endswith(".part"):
+                    try:
+                        is_recent_staging_file = (
+                            time.time() - path.stat().st_mtime < STAGING_FILE_GRACE_SECONDS
+                        )
+                    except FileNotFoundError:
+                        continue
+                else:
+                    is_recent_staging_file = False
+                if is_recent_staging_file:
+                    logger.info("Skipping a recently staged upload during startup cleanup: %s", path)
+                    continue
+                orphan_paths.append(path)
+
+        candidate_count = len(orphan_paths)
+        for path in orphan_paths:
+            action = "removing" if ENABLE_ORPHAN_CLEANUP else "would remove"
+            logger.warning("Startup cleanup %s orphan upload file: %s", action, path)
+            if ENABLE_ORPHAN_CLEANUP:
                 path.unlink(missing_ok=True)
                 removed_count += 1
 
+        chunk_candidates = cleanup_orphaned_user_document_chunks(
+            valid_document_ids, delete=ENABLE_ORPHAN_CLEANUP
+        )
+        if chunk_candidates:
+            action = "removed" if ENABLE_ORPHAN_CLEANUP else "would remove"
+            logger.warning(
+                "Startup cleanup %s %d orphan Chroma chunks.",
+                action,
+                chunk_candidates,
+            )
+            if ENABLE_ORPHAN_CLEANUP:
+                deleted_chunk_count = chunk_candidates
+
+        connection.commit()
+
     logger.info(
-        "Upload startup cleanup removed %d orphaned files and marked %d documents failed.",
+        "Startup cleanup (%s): %d orphan files found, %d files removed, "
+        "%d orphan Chroma chunks removed, and %d documents marked failed.",
+        "enabled" if ENABLE_ORPHAN_CLEANUP else "dry-run",
+        candidate_count,
         removed_count,
+        deleted_chunk_count,
         failed_count,
     )
     return removed_count, failed_count
