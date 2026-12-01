@@ -47,6 +47,13 @@ MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", "20"))
 if MAX_UPLOAD_SIZE_MB < 1:
     raise RuntimeError("MAX_UPLOAD_SIZE_MB must be a positive integer.")
 MAX_UPLOAD_SIZE = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+MAX_DOCS_PER_USER = int(os.getenv("MAX_DOCS_PER_USER", "20"))
+if MAX_DOCS_PER_USER < 1:
+    raise RuntimeError("MAX_DOCS_PER_USER must be a positive integer.")
+MAX_USER_STORAGE_MB = int(os.getenv("MAX_USER_STORAGE_MB", "100"))
+if MAX_USER_STORAGE_MB < 1:
+    raise RuntimeError("MAX_USER_STORAGE_MB must be a positive integer.")
+MAX_USER_STORAGE_BYTES = MAX_USER_STORAGE_MB * 1024 * 1024
 UPLOAD_DIRECTORY = Path(
     os.getenv("DOCUMENT_UPLOAD_DIR", Path(BASE_DIR) / "data" / "user_documents")
 )
@@ -178,6 +185,14 @@ def _register_staged_uploads(staged_files: list[dict]) -> tuple[list[dict], list
     try:
         with get_connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            # Serialize quota checks with inserts so concurrent uploads cannot oversubscribe.
+            usage = connection.execute(
+                "SELECT COUNT(*) AS document_count, COALESCE(SUM(file_size), 0) AS storage_bytes "
+                "FROM documents WHERE user_id = ? AND file_path <> ''",
+                (staged_files[0]["user_id"],),
+            ).fetchone()
+            document_count = usage["document_count"]
+            storage_bytes = usage["storage_bytes"]
             for staged in staged_files:
                 existing = connection.execute(
                     "SELECT id, filename, file_size, status, error, created_at "
@@ -187,6 +202,23 @@ def _register_staged_uploads(staged_files: list[dict]) -> tuple[list[dict], list
                 if existing:
                     results.append(_public_document(existing, duplicate=True))
                     continue
+
+                if document_count >= MAX_DOCS_PER_USER:
+                    raise HTTPException(
+                        status_code=429,
+                        detail=(
+                            f"You have reached the {MAX_DOCS_PER_USER}-document limit. "
+                            "Delete a document before uploading more."
+                        ),
+                    )
+                if storage_bytes + staged["file_size"] > MAX_USER_STORAGE_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            f"This upload would exceed your {MAX_USER_STORAGE_MB} MB total "
+                            "storage limit. Delete documents or upload a smaller file."
+                        ),
+                    )
 
                 document_id = str(uuid.uuid4())
                 destination = staged["user_directory"] / f"{document_id}{staged['extension']}"
@@ -226,6 +258,8 @@ def _register_staged_uploads(staged_files: list[dict]) -> tuple[list[dict], list
                         "path": str(destination),
                     }
                 )
+                document_count += 1
+                storage_bytes += staged["file_size"]
             connection.commit()
     except Exception:
         for path in moved_paths:

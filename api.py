@@ -36,7 +36,9 @@ try:
     )
     from ChatBot.document_service import (
         ALLOWED_EXTENSIONS,
+        MAX_DOCS_PER_USER,
         MAX_UPLOAD_SIZE_MB,
+        MAX_USER_STORAGE_MB,
         OCR_ENABLED,
         list_user_documents,
         delete_user_document,
@@ -59,7 +61,9 @@ except ImportError:
     )
     from document_service import (
         ALLOWED_EXTENSIONS,
+        MAX_DOCS_PER_USER,
         MAX_UPLOAD_SIZE_MB,
+        MAX_USER_STORAGE_MB,
         OCR_ENABLED,
         list_user_documents,
         delete_user_document,
@@ -263,6 +267,8 @@ def get_supported_document_types():
         "accept": ",".join(extensions),
         "labels": [extension[1:].upper() for extension in extensions],
         "max_size_mb": MAX_UPLOAD_SIZE_MB,
+        "max_docs_per_user": MAX_DOCS_PER_USER,
+        "max_user_storage_mb": MAX_USER_STORAGE_MB,
         "ocr_enabled": OCR_ENABLED,
     }
 

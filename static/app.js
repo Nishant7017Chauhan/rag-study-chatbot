@@ -164,7 +164,7 @@ async function configureDocumentPicker() {
   supportedDocumentExtensions = new Set(config.extensions);
   documentPicker.accept = config.accept;
   document.querySelector("#supported-document-types").textContent =
-    `${config.labels.join(", ")} · up to ${config.max_size_mb} MB each`;
+    `${config.labels.join(", ")} · up to ${config.max_size_mb} MB each · ${config.max_docs_per_user} documents / ${config.max_user_storage_mb} MB total`;
 }
 
 function renderDocuments(documents) {
