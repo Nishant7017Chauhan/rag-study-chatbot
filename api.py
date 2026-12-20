@@ -12,6 +12,7 @@ Interactive docs:
 """
 
 import json
+import logging
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -44,6 +45,11 @@ try:
     from ChatBot.chatbot import chat_once
     from ChatBot.database import (
         initialize_database,
+        get_user_sessions,
+        get_session,
+        save_session,
+        delete_session,
+        delete_all_sessions,
         delete_user_account,
     )
     from ChatBot.document_service import (
@@ -72,6 +78,11 @@ except ImportError:
     from chatbot import chat_once
     from database import (
         initialize_database,
+        get_user_sessions,
+        get_session,
+        save_session,
+        delete_session,
+        delete_all_sessions,
         delete_user_account,
     )
     from document_service import (
@@ -126,7 +137,12 @@ def _load_admin_emails(dotenv_path: Path | None = None) -> set[str]:
     }
 
 
+_admin_emails = _load_admin_emails()
 _ingest_lock = threading.Lock()
+logger = logging.getLogger(__name__)
+FRIENDLY_CHAT_ERROR = (
+    "The assistant is busy right now. Please try again in a moment."
+)
 
 
 @app.middleware("http")
@@ -162,7 +178,7 @@ def _save_sessions() -> None:
     temporary_path.replace(_history_path)
 
 
-_sessions: dict[str, list[str]] = _load_sessions()
+_sessions: dict[str, list[str]] = {}  # Deprecated: only used for migration/legacy
 _frontend_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "index.html")
 initialize_database()
 
@@ -325,6 +341,7 @@ def ingest(user: dict = Depends(get_current_user)):
         _ingest_lock.release()
 
 
+
 @app.post("/chat", response_model=ChatResponse)
 def chat(
     request: ChatRequest,
@@ -335,42 +352,63 @@ def chat(
     if not message:
         raise HTTPException(status_code=400, detail="message cannot be empty")
 
-    history = _sessions.get(request.session_id, [])
     try:
+        # Anonymous chat: do not persist history
+        if user is None:
+            history = []
+            reply, updated_history, sources, citations = chat_once(
+                message, history, user_id=None, return_citations=True
+            )
+            return ChatResponse(
+                reply=reply,
+                sources=sources,
+                citations=citations,
+                session_id=request.session_id,
+                history_length=len(updated_history),
+            )
+
+        # Authenticated user: load and persist history in SQLite
+        history = get_session(user["id"], request.session_id) or []
         reply, updated_history, sources, citations = chat_once(
-            message, history, user_id=user["id"] if user else None, return_citations=True
+            message, history, user_id=user["id"], return_citations=True
+        )
+        save_session(user["id"], request.session_id, updated_history)
+        return ChatResponse(
+            reply=reply,
+            sources=sources,
+            citations=citations,
+            session_id=request.session_id,
+            history_length=len(updated_history),
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        logger.error(
+            "Chat request failed error_type=%s status_code=%s",
+            type(exc).__name__,
+            getattr(exc, "status_code", None),
+        )
+        raise HTTPException(status_code=503, detail=FRIENDLY_CHAT_ERROR) from exc
 
-    _sessions[request.session_id] = updated_history
-    _save_sessions()
-    return ChatResponse(
-        reply=reply,
-        sources=sources,
-        citations=citations,
-        session_id=request.session_id,
-        history_length=len(updated_history),
-    )
 
 
 @app.get("/history", response_model=list[HistoryResponse])
-def list_history():
-    """Return the history for every active in-memory chat session."""
+def list_history(user: dict = Depends(get_current_user)):
+    """Return the history for every chat session for the signed-in user."""
+    sessions = get_user_sessions(user["id"])
     return [
         HistoryResponse(
             session_id=session_id,
             messages=list(messages),
             message_count=len(messages),
         )
-        for session_id, messages in _sessions.items()
+        for session_id, messages in sessions.items()
     ]
 
 
+
 @app.get("/history/{session_id}", response_model=HistoryResponse)
-def get_history(session_id: str):
-    """Return the messages stored for one chat session."""
-    messages = _sessions.get(session_id)
+def get_history(session_id: str, user: dict = Depends(get_current_user)):
+    """Return the messages stored for one chat session for the signed-in user."""
+    messages = get_session(user["id"], session_id)
     if messages is None:
         raise HTTPException(status_code=404, detail="session history not found")
     return HistoryResponse(
@@ -380,27 +418,29 @@ def get_history(session_id: str):
     )
 
 
+
 @app.delete("/history", status_code=200)
-def delete_all_history():
-    """Delete the history for every active in-memory chat session."""
-    deleted_count = len(_sessions)
-    _sessions.clear()
-    _save_sessions()
+def delete_all_history(user: dict = Depends(get_current_user)):
+    """Delete the history for every chat session for the signed-in user."""
+    deleted_count = delete_all_sessions(user["id"])
     return {"deleted_count": deleted_count}
 
 
+
 @app.delete("/history/{session_id}")
-def delete_history(session_id: str):
-    """Delete the history for one chat session."""
-    existed = session_id in _sessions
-    _sessions.pop(session_id, None)
-    if existed:
-        _save_sessions()
-    return {"deleted": existed, "session_id": session_id}
+def delete_history(session_id: str, user: dict = Depends(get_current_user)):
+    """Delete the history for one chat session for the signed-in user."""
+    deleted = delete_session(user["id"], session_id)
+    return {"deleted": deleted, "session_id": session_id}
+
 
 
 @app.delete("/chat/{session_id}")
-def clear_session(session_id: str):
+def clear_session(session_id: str, user: dict = Depends(get_current_user)):
     """Backward-compatible alias for deleting one session's history."""
-    result = delete_history(session_id)
-    return {"cleared": result["deleted"], "session_id": session_id}
+    deleted = delete_session(user["id"], session_id)
+    return {"cleared": deleted, "session_id": session_id}
+#
+# NOTE: The legacy history.json is no longer used. To migrate old chat history, run:
+#   python ChatBot/migrations/migrate_history_json_to_sqlite.py
+#

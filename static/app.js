@@ -19,11 +19,16 @@ const sessionKey = "local-rag-session";
 let accessToken = localStorage.getItem(authStorageKey);
 let documentPollTimer = null;
 let supportedDocumentExtensions = new Set();
+let activeUserId = null;
 let sessionId = localStorage.getItem(sessionKey) || crypto.randomUUID();
 
 localStorage.setItem(sessionKey, sessionId);
 sessionLabel.textContent = sessionId.slice(0, 8);
 const welcomeTemplate = document.querySelector(".welcome-message")?.cloneNode(true);
+
+function sessionStorageKey(userId = activeUserId) {
+  return userId ? `${sessionKey}:${userId}` : sessionKey;
+}
 
 function renderHistory(sessions) {
   const historyList = document.querySelector("#history-list");
@@ -49,7 +54,7 @@ function renderHistory(sessions) {
 }
 
 async function refreshHistory() {
-  const response = await fetch("/history");
+  const response = await fetch("/history", { headers: authHeaders() });
   if (!response.ok) throw new Error("Could not load conversation history.");
   renderHistory(await response.json());
 }
@@ -61,12 +66,11 @@ function renderWelcome() {
 }
 
 async function selectSession(selectedSessionId) {
-  if (selectedSessionId === sessionId) return;
-  const response = await fetch(`/history/${encodeURIComponent(selectedSessionId)}`);
+  const response = await fetch(`/history/${encodeURIComponent(selectedSessionId)}`, { headers: authHeaders() });
   if (!response.ok) return;
   const data = await response.json();
   sessionId = selectedSessionId;
-  localStorage.setItem(sessionKey, sessionId);
+  localStorage.setItem(sessionStorageKey(), sessionId);
   sessionLabel.textContent = sessionId.slice(0, 8);
   messages.replaceChildren();
   data.messages.forEach((message) => {
@@ -74,15 +78,18 @@ async function selectSession(selectedSessionId) {
     addMessage(message.slice(0, separator).toLowerCase(), message.slice(separator + 1).trim());
   });
   if (!data.messages.length) renderWelcome();
-  renderHistory((await (await fetch("/history")).json()));
+  renderHistory((await (await fetch("/history", { headers: authHeaders() })).json()));
 }
 
 async function deleteSession(targetSessionId) {
-  const response = await fetch(`/history/${encodeURIComponent(targetSessionId)}`, { method: "DELETE" });
+  const response = await fetch(`/history/${encodeURIComponent(targetSessionId)}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
   if (!response.ok) return;
   if (targetSessionId === sessionId) {
     sessionId = crypto.randomUUID();
-    localStorage.setItem(sessionKey, sessionId);
+    localStorage.setItem(sessionStorageKey(), sessionId);
     sessionLabel.textContent = sessionId.slice(0, 8);
     renderWelcome();
   }
@@ -149,6 +156,14 @@ async function readApiResponse(response) {
 
 // Keep document access bound to the current account after browser reloads.
 function setAuthenticated(user) {
+  const nextUserId = user?.id ?? null;
+  if (nextUserId !== activeUserId) {
+    activeUserId = nextUserId;
+    sessionId = localStorage.getItem(sessionStorageKey()) || crypto.randomUUID();
+    localStorage.setItem(sessionStorageKey(), sessionId);
+    sessionLabel.textContent = sessionId.slice(0, 8);
+    renderWelcome();
+  }
   accessToken = user ? accessToken : null;
   if (accessToken) localStorage.setItem(authStorageKey, accessToken);
   else localStorage.removeItem(authStorageKey);
@@ -157,8 +172,10 @@ function setAuthenticated(user) {
   if (user) {
     document.querySelector("#signed-in-user").textContent = user.email;
     setMessage(authMessage, "");
+    refreshHistory().catch(() => renderHistory([]));
     refreshDocuments().catch((error) => setMessage(documentMessage, error.message, "error"));
   } else {
+    renderHistory([]);
     documentList.replaceChildren();
     setMessage(documentMessage, "");
     if (documentPollTimer) clearInterval(documentPollTimer);
@@ -446,7 +463,7 @@ document.querySelectorAll("[data-prompt]").forEach((button) => {
 
 async function startNewChat() {
   sessionId = crypto.randomUUID();
-  localStorage.setItem(sessionKey, sessionId);
+  localStorage.setItem(sessionStorageKey(), sessionId);
   sessionLabel.textContent = sessionId.slice(0, 8);
   renderWelcome();
   await refreshHistory();

@@ -1,6 +1,7 @@
 """SQLite persistence shared by account and document services."""
 
 import os
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -54,9 +55,63 @@ def initialize_database() -> None:
             );
             CREATE INDEX IF NOT EXISTS documents_by_user_created
                 ON documents(user_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                user_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                messages TEXT NOT NULL,
+                PRIMARY KEY (user_id, session_id)
+            );
             """
         )
         connection.commit()
+
+
+def get_user_sessions(user_id: str) -> dict[str, list[str]]:
+    """Return all chat sessions for a user."""
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT session_id, messages FROM chat_sessions WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+    return {row["session_id"]: json.loads(row["messages"]) for row in rows}
+
+
+def get_session(user_id: str, session_id: str) -> list[str] | None:
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT messages FROM chat_sessions WHERE user_id = ? AND session_id = ?",
+            (user_id, session_id),
+        ).fetchone()
+    return json.loads(row["messages"]) if row else None
+
+
+def save_session(user_id: str, session_id: str, messages: list[str]) -> None:
+    with get_connection() as connection:
+        connection.execute(
+            "REPLACE INTO chat_sessions (user_id, session_id, messages) VALUES (?, ?, ?)",
+            (user_id, session_id, json.dumps(messages)),
+        )
+        connection.commit()
+
+
+def delete_session(user_id: str, session_id: str) -> bool:
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "DELETE FROM chat_sessions WHERE user_id = ? AND session_id = ?",
+            (user_id, session_id),
+        )
+        connection.commit()
+    return cursor.rowcount > 0
+
+
+def delete_all_sessions(user_id: str) -> int:
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "DELETE FROM chat_sessions WHERE user_id = ?",
+            (user_id,),
+        )
+        connection.commit()
+    return cursor.rowcount
 
 
 def delete_user_account(user_id: str) -> bool:
@@ -69,4 +124,4 @@ def delete_user_account(user_id: str) -> bool:
             connection.execute("DELETE FROM chat_sessions WHERE user_id = ?", (user_id,))
         cursor = connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
         connection.commit()
-        return cursor.rowcount > 0
+    return cursor.rowcount > 0
