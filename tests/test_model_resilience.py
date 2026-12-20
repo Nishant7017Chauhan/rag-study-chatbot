@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -52,12 +53,13 @@ def test_first_model_fails_then_second_succeeds(monkeypatch):
     assert [call[0] for call in fake_models.calls] == ["model-a", "model-b"]
 
 
-def test_retry_on_503(monkeypatch):
+@pytest.mark.parametrize("status_code", [429, 503])
+def test_retry_on_retryable_status(monkeypatch, status_code):
     chatbot, fake_models = configure_fake_gemini(
         monkeypatch,
         {
             "model-a": [
-                FakeGeminiError(503),
+                FakeGeminiError(status_code),
                 SimpleNamespace(text="retry answer"),
             ],
         },
@@ -67,6 +69,25 @@ def test_retry_on_503(monkeypatch):
     assert chatbot._ask_model("prompt") == "retry answer"
     assert [call[0] for call in fake_models.calls] == ["model-a", "model-a"]
     assert fake_models.calls[0][2].http_options.timeout == 30000
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [FakeGeminiError(504), TimeoutError("timeout")],
+    ids=["504", "timeout"],
+)
+def test_504_or_timeout_does_not_retry(monkeypatch, failure):
+    chatbot, fake_models = configure_fake_gemini(
+        monkeypatch,
+        {
+            "model-a": failure,
+            "model-b": SimpleNamespace(text="next model answer"),
+        },
+        ["model-a", "model-b"],
+    )
+
+    assert chatbot._ask_model("prompt") == "next model answer"
+    assert [call[0] for call in fake_models.calls] == ["model-a", "model-b"]
 
 
 def test_cooldown_skips_failed_model(monkeypatch):

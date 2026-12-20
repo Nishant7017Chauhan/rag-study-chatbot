@@ -25,7 +25,7 @@ from google.genai import types
 
 
 logger = logging.getLogger(__name__)
-RETRYABLE_STATUS_CODES = {429, 503, 504}
+RETRYABLE_STATUS_CODES = {429, 503}
 RETRY_DELAY_SECONDS = 1.5
 _model_cooldowns: dict[str, float] = {}
 _cooldown_lock = threading.Lock()
