@@ -1,13 +1,45 @@
 import os
 from google import genai
+from google.genai import types
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-MODELS = [
+DEFAULT_MODELS = (
+    "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
-    "gemini-3.8-flash",
-    "gemini-2.5-flash",
-]
+)
+
+
+def get_models() -> list[str]:
+    configured_models = os.getenv("GEMINI_MODELS")
+    if configured_models is None:
+        return list(DEFAULT_MODELS)
+    models = [model.strip() for model in configured_models.split(",") if model.strip()]
+    if not models:
+        raise RuntimeError("GEMINI_MODELS must contain at least one model name.")
+    return models
+
+
+def _read_positive_float(name: str, default: float) -> float:
+    raw_value = os.getenv(name)
+    if raw_value is None:
+        return default
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be a positive number.") from exc
+    if value <= 0:
+        raise RuntimeError(f"{name} must be a positive number.")
+    return value
+
+
+def get_timeout_seconds() -> float:
+    return _read_positive_float("GEMINI_TIMEOUT_SECONDS", 30.0)
+
+
+def get_cooldown_seconds() -> float:
+    return _read_positive_float("MODEL_COOLDOWN_SECONDS", 300.0)
 
 
 def _read_key_from_dotenv(dotenv_path=".env"):
@@ -35,7 +67,7 @@ def get_api_key():
 
 
 api_key = get_api_key()
-client = genai.Client(api_key=api_key) if api_key else None
+client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000)) if api_key else None
 
 
 def get_client():

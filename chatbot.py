@@ -1,13 +1,34 @@
+import logging
 import time
 import textwrap
 import re
+import threading
 
 try:
-    from ChatBot.config import MODELS, get_client
+    from ChatBot.config import (
+        get_client,
+        get_cooldown_seconds,
+        get_models,
+        get_timeout_seconds,
+    )
     from ChatBot.rag_pipeline import get_rag_context_with_sources
 except ImportError:
-    from config import MODELS, get_client
+    from config import (
+        get_client,
+        get_cooldown_seconds,
+        get_models,
+        get_timeout_seconds,
+    )
     from rag_pipeline import get_rag_context_with_sources
+
+from google.genai import types
+
+
+logger = logging.getLogger(__name__)
+RETRYABLE_STATUS_CODES = {429, 503, 504}
+RETRY_DELAY_SECONDS = 1.5
+_model_cooldowns: dict[str, float] = {}
+_cooldown_lock = threading.Lock()
 
 
 def _format_output(title, text):
@@ -29,27 +50,102 @@ def _build_history_text(history, max_turns: int = 6) -> str:
     return "\n".join(history[-max_turns:])
 
 
+def _status_code(exc: Exception) -> int | None:
+    response = getattr(exc, "response", None)
+    for candidate in (exc, response):
+        status = getattr(candidate, "status_code", None)
+        if status is None:
+            status = getattr(candidate, "code", None)
+        try:
+            if status is not None:
+                return int(status)
+        except (TypeError, ValueError):
+            pass
+    match = re.search(r"\b(429|503|504)\b", str(exc))
+    return int(match.group(1)) if match else None
+
+
+def _is_in_cooldown(model_name: str) -> bool:
+    now = time.monotonic()
+    with _cooldown_lock:
+        cooldown_until = _model_cooldowns.get(model_name)
+        if cooldown_until is None:
+            return False
+        if now >= cooldown_until:
+            del _model_cooldowns[model_name]
+            return False
+        return True
+
+
+def _mark_cooldown(model_name: str) -> None:
+    with _cooldown_lock:
+        _model_cooldowns[model_name] = time.monotonic() + get_cooldown_seconds()
+
+
+def _clear_cooldown(model_name: str) -> None:
+    with _cooldown_lock:
+        _model_cooldowns.pop(model_name, None)
+
+
+def _log_failure(model_name: str, exc: Exception, latency_ms: float) -> None:
+    logger.warning(
+        "Model request failed model=%s error_type=%s status_code=%s latency_ms=%.1f",
+        model_name,
+        type(exc).__name__,
+        _status_code(exc),
+        latency_ms,
+    )
+
+
 def _ask_model(prompt):
     client = get_client()
     last_error = None
-    for model_name in MODELS:
-        try:
-            response = client.models.generate_content(model=model_name, contents=prompt)
-            text = getattr(response, "text", None)
-            if text:
+    models = get_models()
+    available_models = [model for model in models if not _is_in_cooldown(model)]
+    # If every model is cooling down, try them anyway in their configured order.
+    candidates = available_models or models
+
+    timeout_ms = int(get_timeout_seconds() * 1000)
+    config = types.GenerateContentConfig(
+        http_options=types.HttpOptions(timeout=timeout_ms)
+    )
+
+    for model_name in candidates:
+        retry_count = 0
+        while retry_count < 2:
+            started_at = time.perf_counter()
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=config,
+                )
+                text = getattr(response, "text", None)
+                if not text:
+                    raise RuntimeError("Model returned no text content.")
+                latency_ms = (time.perf_counter() - started_at) * 1000
+                logger.info(
+                    "Model request succeeded model=%s latency_ms=%.1f",
+                    model_name,
+                    latency_ms,
+                )
+                _clear_cooldown(model_name)
                 return text
-            last_error = RuntimeError("Model returned no text content.")
-        except Exception as exc:
-            last_error = exc
-    if last_error and any(
-        marker in str(last_error).upper()
-        for marker in ("QUOTA", "RESOURCE_EXHAUSTED", "RATE LIMIT", "429")
-    ):
-        raise RuntimeError(
-            "Gemini API quota/rate limit reached. Try again later, use a different API key/project, "
-            "or enable billing in Google AI Studio."
-        ) from last_error
-    raise RuntimeError(f"All model attempts failed. Last error: {last_error}")
+            except Exception as exc:
+                latency_ms = (time.perf_counter() - started_at) * 1000
+                _log_failure(model_name, exc, latency_ms)
+                last_error = exc
+                if (
+                    _status_code(exc) in RETRYABLE_STATUS_CODES
+                    and retry_count == 0
+                ):
+                    retry_count += 1
+                    time.sleep(RETRY_DELAY_SECONDS)
+                    continue
+                _mark_cooldown(model_name)
+                break
+
+    raise RuntimeError("All model attempts failed.") from last_error
 
 
 def _augment_prompt(history_text, user_input, retrieved_context):
