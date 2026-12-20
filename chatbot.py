@@ -31,6 +31,10 @@ _model_cooldowns: dict[str, float] = {}
 _cooldown_lock = threading.Lock()
 
 
+class AllModelsFailedError(RuntimeError):
+    """Raised only after every configured model has failed."""
+
+
 def _format_output(title, text):
     print("\n" + "=" * 70)
     print(title)
@@ -145,7 +149,7 @@ def _ask_model(prompt):
                 _mark_cooldown(model_name)
                 break
 
-    raise RuntimeError("All model attempts failed.") from last_error
+    raise AllModelsFailedError("All model attempts failed.") from last_error
 
 
 def _augment_prompt(history_text, user_input, retrieved_context):

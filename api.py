@@ -42,7 +42,7 @@ try:
         get_optional_current_user,
         MIN_PASSWORD_LENGTH,
     )
-    from ChatBot.chatbot import chat_once
+    from ChatBot.chatbot import AllModelsFailedError, chat_once
     from ChatBot.database import (
         initialize_database,
         get_user_sessions,
@@ -75,7 +75,7 @@ except ImportError:
         get_optional_current_user,
         MIN_PASSWORD_LENGTH,
     )
-    from chatbot import chat_once
+    from chatbot import AllModelsFailedError, chat_once
     from database import (
         initialize_database,
         get_user_sessions,
@@ -143,6 +143,7 @@ logger = logging.getLogger(__name__)
 FRIENDLY_CHAT_ERROR = (
     "The assistant is busy right now. Please try again in a moment."
 )
+GENERIC_CHAT_ERROR = "Something went wrong. Please try again."
 
 
 @app.middleware("http")
@@ -380,13 +381,20 @@ def chat(
             session_id=request.session_id,
             history_length=len(updated_history),
         )
-    except Exception as exc:
+    except AllModelsFailedError as exc:
         logger.error(
             "Chat request failed error_type=%s status_code=%s",
             type(exc).__name__,
             getattr(exc, "status_code", None),
         )
         raise HTTPException(status_code=503, detail=FRIENDLY_CHAT_ERROR) from exc
+    except Exception as exc:
+        logger.error(
+            "Chat request failed error_type=%s status_code=%s",
+            type(exc).__name__,
+            getattr(exc, "status_code", None),
+        )
+        raise HTTPException(status_code=500, detail=GENERIC_CHAT_ERROR) from exc
 
 
 

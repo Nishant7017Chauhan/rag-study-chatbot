@@ -136,3 +136,18 @@ def test_all_models_fail_returns_friendly_503(monkeypatch):
 
     assert response.status_code == 503
     assert response.json()["detail"] == api.FRIENDLY_CHAT_ERROR
+
+
+def test_unexpected_chat_error_returns_generic_500(monkeypatch):
+    from ChatBot import api
+
+    def fail_chat(*args, **kwargs):
+        raise RuntimeError("database connection details")
+
+    monkeypatch.setattr(api, "chat_once", fail_chat)
+
+    with TestClient(api.app) as test_client:
+        response = test_client.post("/chat", json={"message": "question"})
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == api.GENERIC_CHAT_ERROR
