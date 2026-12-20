@@ -104,8 +104,18 @@ def test_document_delete_is_owner_only_and_removes_file_and_chunks(deletion_app)
     assert "other-document:0" in collection.records
 
 
-def test_account_delete_removes_documents_chunks_history_and_account(deletion_app):
+def test_account_delete_removes_documents_chunks_history_and_account(
+    deletion_app, monkeypatch
+):
     client, _, database, upload_root, collection = deletion_app
+    from ChatBot import chatbot
+
+    monkeypatch.setattr(chatbot, "_ask_model", lambda prompt: "mocked answer")
+    monkeypatch.setattr(
+        chatbot,
+        "get_rag_context_with_sources",
+        lambda *args, **kwargs: ("retrieved context", []),
+    )
     owner, owner_headers = register(client, "owner@example.com")
     other, other_headers = register(client, "other@example.com")
     owner_file = add_document(database, upload_root, collection, owner["id"], "owner-document")
@@ -120,6 +130,12 @@ def test_account_delete_removes_documents_chunks_history_and_account(deletion_ap
         "document_id": "other-document",
         "user_id": other["id"],
     }
+    chat_response = client.post(
+        "/chat",
+        headers=owner_headers,
+        json={"message": "question", "session_id": "owner-session"},
+    )
+    assert chat_response.status_code == 200
     with database.get_connection() as connection:
         connection.execute(
             "CREATE TABLE IF NOT EXISTS chat_sessions ("
@@ -129,7 +145,6 @@ def test_account_delete_removes_documents_chunks_history_and_account(deletion_ap
         connection.executemany(
             "INSERT INTO chat_sessions (user_id, session_id, messages) VALUES (?, ?, ?)",
             [
-                (owner["id"], "owner-session", '["private history"]'),
                 (other["id"], "other-session", '["other history"]'),
             ],
         )
@@ -144,6 +159,7 @@ def test_account_delete_removes_documents_chunks_history_and_account(deletion_ap
     assert other_file.exists()
     assert client.get("/api/auth/me", headers=owner_headers).status_code == 401
     assert client.get("/api/auth/me", headers=other_headers).status_code == 200
+    assert "owner-document:0" not in collection.records
     assert "orphan-chunk:0" not in collection.records
     assert "other-document:0" in collection.records
     assert "other-document:1" in collection.records
