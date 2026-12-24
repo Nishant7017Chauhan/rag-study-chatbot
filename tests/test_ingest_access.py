@@ -76,6 +76,28 @@ def test_ingest_requires_admin_and_runs_for_admin(api_client, monkeypatch):
     build_index.assert_called_once_with(force=True)
 
 
+def test_ingest_requires_verified_admin(api_client, monkeypatch):
+    client, api = api_client
+    from ChatBot import auth, database
+
+    monkeypatch.setattr(api, "_admin_emails", {"admin@example.com"})
+    build_index = Mock(return_value=["chunk"])
+    monkeypatch.setattr(api, "build_index", build_index)
+    user = auth.create_user("admin@example.com", "test-password-123")
+    headers = {
+        "Authorization": f"Bearer {auth.create_access_token(user['id'])}"
+    }
+
+    assert client.post("/ingest", headers=headers).status_code == 403
+    build_index.assert_not_called()
+
+    assert database.set_email_verified(user["id"])
+    response = client.post("/ingest", headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "chunks_indexed": 1}
+    build_index.assert_called_once_with(force=True)
+
+
 def test_ingest_rejects_an_overlapping_run(api_client, monkeypatch):
     client, api = api_client
     monkeypatch.setattr(api, "_admin_emails", {"admin@example.com"})

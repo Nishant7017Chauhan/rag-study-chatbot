@@ -51,7 +51,11 @@ try:
         delete_session,
         delete_all_sessions,
         delete_user_account,
+        create_verification_token,
+        is_email_verified,
+        set_email_verified,
     )
+    from ChatBot import mailer
     from ChatBot.document_service import (
         ALLOWED_EXTENSIONS,
         MAX_DOCS_PER_USER,
@@ -84,7 +88,11 @@ except ImportError:
         delete_session,
         delete_all_sessions,
         delete_user_account,
+        create_verification_token,
+        is_email_verified,
+        set_email_verified,
     )
+    import mailer
     from document_service import (
         ALLOWED_EXTENSIONS,
         MAX_DOCS_PER_USER,
@@ -144,6 +152,19 @@ FRIENDLY_CHAT_ERROR = (
     "The assistant is busy right now. Please try again in a moment."
 )
 GENERIC_CHAT_ERROR = "Something went wrong. Please try again."
+
+
+def _require_email_verification() -> bool:
+    """Read the verification flag at call time so tests and runtime can change it."""
+    configured = os.getenv("REQUIRE_EMAIL_VERIFICATION")
+    if configured is not None:
+        value = configured.strip().lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        if value in {"0", "false", "no", "off"}:
+            return False
+        raise RuntimeError("REQUIRE_EMAIL_VERIFICATION must be true or false.")
+    return os.getenv("APP_ENV", "development").strip().lower() == "production"
 
 
 @app.middleware("http")
@@ -239,11 +260,38 @@ def register(request: Request, auth_request: AuthRequest):
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if user is None:
         raise HTTPException(status_code=409, detail="An account with that email already exists.")
+
+    if not _require_email_verification():
+        set_email_verified(user["id"], verified=True)
+        try:
+            token = create_access_token(user["id"])
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"access_token": token, "token_type": "bearer", "user": user}
+
+    raw_token = create_verification_token(user["id"])
+    app_base_url = os.getenv("APP_BASE_URL", "").rstrip("/")
+    verify_link = f"{app_base_url}/api/auth/verify?token={raw_token}"
     try:
-        token = create_access_token(user["id"])
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"access_token": token, "token_type": "bearer", "user": user}
+        mailer.send_email(
+            user["email"],
+            "Verify your RAG Chatbot account",
+            f'<p>Verify your account: <a href="{verify_link}">Verify email</a></p>',
+        )
+    except mailer.MailError as exc:
+        logger.error(
+            "Verification email failed error_type=%s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to send verification email. Please try again.",
+        ) from exc
+
+    return {
+        "message": "Check your email to verify your account",
+        "user": user,
+    }
 
 
 @app.post("/api/auth/login")
@@ -257,6 +305,8 @@ def login(request: Request, auth_request: AuthRequest):
             detail="Invalid email or password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if _require_email_verification() and not is_email_verified(user["id"]):
+        raise HTTPException(status_code=403, detail="Please verify your email")
     try:
         token = create_access_token(user["id"])
     except RuntimeError as exc:
@@ -327,7 +377,10 @@ def get_supported_document_types():
 @app.post("/ingest")
 def ingest(user: dict = Depends(get_current_user)):
     """Scan KNOWLEDGE_DIR and rebuild the persistent vector collection."""
-    if user["email"].strip().casefold() not in _admin_emails:
+    if (
+        not is_email_verified(user["id"])
+        or user["email"].strip().casefold() not in _admin_emails
+    ):
         raise HTTPException(status_code=403, detail="Admin access required.")
     # Reject overlapping work instead of tying up request threads while waiting.
     if not _ingest_lock.acquire(blocking=False):
