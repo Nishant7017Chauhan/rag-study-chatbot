@@ -3,7 +3,10 @@
 import os
 import json
 import sqlite3
+import hashlib
+import secrets
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -39,7 +42,8 @@ def initialize_database() -> None:
                 id TEXT PRIMARY KEY,
                 email TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 password_hash TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1))
             );
             CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY,
@@ -63,7 +67,110 @@ def initialize_database() -> None:
             );
             """
         )
+        user_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "email_verified" not in user_columns:
+            connection.execute(
+                "ALTER TABLE users ADD COLUMN email_verified "
+                "INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1))"
+            )
+            # Existing accounts predate verification, so preserve their access.
+            connection.execute("UPDATE users SET email_verified = 1")
+
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS email_verification_tokens (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS email_verification_tokens_by_hash
+                ON email_verification_tokens(token_hash);
+            """
+        )
         connection.commit()
+
+
+def create_verification_token(user_id: str, ttl_hours: int = 24) -> str:
+    """Store only a token hash and return the raw token for delivery."""
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc)
+    created_at = now.isoformat(timespec="seconds")
+    expires_at = (now + timedelta(hours=ttl_hours)).isoformat(timespec="seconds")
+
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE email_verification_tokens SET used_at = ? "
+            "WHERE user_id = ? AND used_at IS NULL",
+            (created_at, user_id),
+        )
+        connection.execute(
+            "INSERT INTO email_verification_tokens "
+            "(id, user_id, token_hash, expires_at, used_at, created_at) "
+            "VALUES (?, ?, ?, ?, NULL, ?)",
+            (secrets.token_urlsafe(32), user_id, token_hash, expires_at, created_at),
+        )
+        connection.commit()
+    return raw_token
+
+
+def consume_verification_token(raw_token: str) -> str | None:
+    """Consume a valid token once and mark its user as verified."""
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT user_id FROM email_verification_tokens "
+            "WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            (token_hash, now),
+        ).fetchone()
+        if row is None:
+            connection.rollback()
+            return None
+
+        cursor = connection.execute(
+            "UPDATE email_verification_tokens SET used_at = ? "
+            "WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+            (now, token_hash, now),
+        )
+        if cursor.rowcount != 1:
+            connection.rollback()
+            return None
+
+        connection.execute(
+            "UPDATE users SET email_verified = 1 WHERE id = ?",
+            (row["user_id"],),
+        )
+        connection.commit()
+    return row["user_id"]
+
+
+def is_email_verified(user_id: str) -> bool:
+    """Return whether a user account has verified its email."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT email_verified FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    return bool(row and row["email_verified"])
+
+
+def set_email_verified(user_id: str, verified: bool = True) -> bool:
+    """Set a user's email verification state."""
+    with get_connection() as connection:
+        cursor = connection.execute(
+            "UPDATE users SET email_verified = ? WHERE id = ?",
+            (int(bool(verified)), user_id),
+        )
+        connection.commit()
+    return cursor.rowcount > 0
 
 
 def get_user_sessions(user_id: str) -> dict[str, list[str]]:
