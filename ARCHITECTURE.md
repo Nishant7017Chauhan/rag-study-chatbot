@@ -51,6 +51,14 @@ Optional environment settings: `APP_DATABASE_PATH`, `DOCUMENT_UPLOAD_DIR`, `MAX_
 
 Development responses disable browser caching for fresh UI assets. Set `APP_ENV=production` in production to preserve normal HTTP caching behavior; `APP_ENV` defaults to `development`.
 
+## Email verification
+
+With `REQUIRE_EMAIL_VERIFICATION=true`, registration creates the account and sends a verification link; login is rejected until the account is verified. `GET /api/auth/verify?token=...` consumes the link and redirects to `/?verify=success` or `/?verify=invalid`. `POST /api/auth/resend-verification` sends a fresh link for an unverified account. When verification is disabled, registration marks the account verified and returns an access token as before. When the flag is unset, it defaults to enabled in production and disabled otherwise.
+
+The `users.email_verified` column records verification, while `email_verification_tokens` stores token hashes, expiry, and use timestamps. Tokens are SHA-256 hashes, are single-use, and expire after 24 hours. Verification and resend responses stay generic, and resend/login/register requests share the per-peer-IP and normalized-email rate limit. `/ingest` remains restricted to verified users on the admin allowlist.
+
+Email security scanners may open verification links before the user does, consuming them early. Users can request a fresh link with the resend action.
+
 Example API flow (replace placeholders with actual values):
 
 ```bash
