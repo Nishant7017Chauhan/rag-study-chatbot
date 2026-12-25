@@ -162,6 +162,16 @@ def is_email_verified(user_id: str) -> bool:
     return bool(row and row["email_verified"])
 
 
+def get_user_by_email(email: str) -> dict | None:
+    """Return a user's identity by normalized email address."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT id, email FROM users WHERE email = ? COLLATE NOCASE",
+            (email.strip(),),
+        ).fetchone()
+    return {"id": row["id"], "email": row["email"]} if row else None
+
+
 def set_email_verified(user_id: str, verified: bool = True) -> bool:
     """Set a user's email verification state."""
     with get_connection() as connection:

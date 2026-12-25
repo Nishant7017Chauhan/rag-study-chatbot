@@ -28,7 +28,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -51,7 +51,9 @@ try:
         delete_session,
         delete_all_sessions,
         delete_user_account,
+        consume_verification_token,
         create_verification_token,
+        get_user_by_email,
         is_email_verified,
         set_email_verified,
     )
@@ -88,7 +90,9 @@ except ImportError:
         delete_session,
         delete_all_sessions,
         delete_user_account,
+        consume_verification_token,
         create_verification_token,
+        get_user_by_email,
         is_email_verified,
         set_email_verified,
     )
@@ -238,6 +242,22 @@ class AuthRequest(BaseModel):
     password: str = Field(..., min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
+class EmailRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+
+
+def _send_verification_email(user: dict) -> None:
+    """Create a fresh token and build the same verification mail used by register."""
+    raw_token = create_verification_token(user["id"])
+    app_base_url = os.getenv("APP_BASE_URL", "").rstrip("/")
+    verify_link = f"{app_base_url}/api/auth/verify?token={raw_token}"
+    mailer.send_email(
+        user["email"],
+        "Verify your RAG Chatbot account",
+        f'<p>Verify your account: <a href="{verify_link}">Verify email</a></p>',
+    )
+
+
 @app.get("/")
 def root():
     return FileResponse(_frontend_path)
@@ -269,15 +289,8 @@ def register(request: Request, auth_request: AuthRequest):
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return {"access_token": token, "token_type": "bearer", "user": user}
 
-    raw_token = create_verification_token(user["id"])
-    app_base_url = os.getenv("APP_BASE_URL", "").rstrip("/")
-    verify_link = f"{app_base_url}/api/auth/verify?token={raw_token}"
     try:
-        mailer.send_email(
-            user["email"],
-            "Verify your RAG Chatbot account",
-            f'<p>Verify your account: <a href="{verify_link}">Verify email</a></p>',
-        )
+        _send_verification_email(user)
     except mailer.MailError as exc:
         logger.error(
             "Verification email failed error_type=%s",
@@ -292,6 +305,39 @@ def register(request: Request, auth_request: AuthRequest):
         "message": "Check your email to verify your account",
         "user": user,
     }
+
+
+@app.get("/api/auth/verify")
+def verify_email(token: str | None = None):
+    """Consume a verification token without revealing why it was rejected."""
+    if token and consume_verification_token(token):
+        return RedirectResponse(url="/?verify=success", status_code=303)
+    return RedirectResponse(url="/?verify=invalid", status_code=303)
+
+
+@app.post("/api/auth/resend-verification")
+def resend_verification(request: Request, email_request: EmailRequest):
+    """Send a fresh verification mail only to an unverified account."""
+    check_auth_rate_limit(request, email_request.email)
+    generic_response = {
+        "message": "If this email needs verification, a new mail has been sent"
+    }
+
+    if not _require_email_verification():
+        return generic_response
+
+    user = get_user_by_email(email_request.email)
+    if user is None or is_email_verified(user["id"]):
+        return generic_response
+
+    try:
+        _send_verification_email(user)
+    except mailer.MailError as exc:
+        logger.error(
+            "Verification resend failed error_type=%s",
+            type(exc).__name__,
+        )
+    return generic_response
 
 
 @app.post("/api/auth/login")
