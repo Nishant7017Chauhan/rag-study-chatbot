@@ -8,6 +8,13 @@ const sessionLabel = document.querySelector("#session-label");
 const authForm = document.querySelector("#auth-form");
 const authPanel = document.querySelector("#auth-panel");
 const authMessage = document.querySelector("#auth-message");
+const verificationPanel = document.querySelector("#verification-panel");
+const verificationMessage = document.querySelector("#verification-message");
+const verificationEmailRow = document.querySelector("#verification-email-row");
+const verificationEmail = document.querySelector("#verification-email");
+const verificationResend = document.querySelector("#verification-resend");
+const verificationBack = document.querySelector("#verification-back");
+const verificationStatus = document.querySelector("#verification-status");
 const documentsContent = document.querySelector("#documents-content");
 const documentPicker = document.querySelector("#document-picker");
 const addDocumentButton = document.querySelector("#add-document-button");
@@ -21,6 +28,8 @@ let documentPollTimer = null;
 let supportedDocumentExtensions = new Set();
 let activeUserId = null;
 let sessionId = localStorage.getItem(sessionKey) || crypto.randomUUID();
+let resendCooldownTimer = null;
+let resendCountdownTimer = null;
 
 localStorage.setItem(sessionKey, sessionId);
 sessionLabel.textContent = sessionId.slice(0, 8);
@@ -139,6 +148,28 @@ function setupPromptButtons() {
 function setMessage(element, text, kind = "") {
   element.textContent = text;
   element.className = `document-message${kind ? ` ${kind}` : ""}`;
+}
+
+function showVerificationPanel(message, email = "", options = {}) {
+  const { keepForm = false, showBack = true, kind = "" } = options;
+  // Invalid-link recovery keeps the form visible so the user can enter an email.
+  authForm.hidden = !keepForm;
+  verificationPanel.hidden = false;
+  verificationPanel.className = `verification-panel${kind ? ` ${kind}` : ""}`;
+  verificationMessage.textContent = message;
+  verificationEmailRow.hidden = !email;
+  verificationEmail.textContent = email;
+  verificationBack.hidden = !showBack;
+  verificationPanel.dataset.email = email;
+  setMessage(verificationStatus, "");
+  setMessage(authMessage, "");
+}
+
+function showAuthForm() {
+  authForm.hidden = false;
+  verificationPanel.hidden = true;
+  setMessage(authMessage, "");
+  setMessage(verificationStatus, "");
 }
 
 function authHeaders(headers = {}) {
@@ -299,15 +330,85 @@ async function authenticate(action) {
         password: document.querySelector("#auth-password").value,
       }),
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || "Authentication failed.");
-    accessToken = data.access_token;
-    setAuthenticated(data.user);
-    authForm.reset();
+    const data = await readApiResponse(response);
+    if (!response.ok) {
+      if (
+        action === "login"
+        && response.status === 403
+        && data.detail === "Please verify your email"
+      ) {
+        showVerificationPanel(data.detail, document.querySelector("#auth-email").value.trim());
+        return;
+      }
+      throw new Error(data.detail || "Authentication failed.");
+    }
+    if (data.access_token) {
+      accessToken = data.access_token;
+      setAuthenticated(data.user);
+      authForm.reset();
+      return;
+    }
+    if (data.message) {
+      showVerificationPanel(data.message, document.querySelector("#auth-email").value.trim());
+      authForm.reset();
+      return;
+    }
+    throw new Error("Authentication failed.");
   } catch (error) {
     setMessage(authMessage, error.message, "error");
   } finally {
     buttons.forEach((item) => { item.disabled = false; });
+  }
+}
+
+function startResendCooldown() {
+  // Cool down every click, including failed resend requests.
+  if (resendCooldownTimer) clearTimeout(resendCooldownTimer);
+  if (resendCountdownTimer) clearInterval(resendCountdownTimer);
+  verificationResend.disabled = true;
+  let seconds = 30;
+  verificationResend.textContent = `Resend email (${seconds}s)`;
+  resendCountdownTimer = setInterval(() => {
+    seconds -= 1;
+    verificationResend.textContent = seconds > 0
+      ? `Resend email (${seconds}s)`
+      : "Resend email";
+  }, 1000);
+  resendCooldownTimer = setTimeout(() => {
+    clearInterval(resendCountdownTimer);
+    resendCountdownTimer = null;
+    resendCooldownTimer = null;
+    verificationResend.disabled = false;
+    verificationResend.textContent = "Resend email";
+  }, 30000);
+}
+
+async function resendVerification() {
+  const email = verificationPanel.dataset.email || document.querySelector("#auth-email").value.trim();
+  if (!email) {
+    setMessage(verificationStatus, "Enter your email above.", "error");
+    return;
+  }
+  startResendCooldown();
+  setMessage(verificationStatus, "Sending...");
+  try {
+    const response = await fetch("/api/auth/resend-verification", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    const data = await readApiResponse(response);
+    if (response.status === 429) {
+      setMessage(verificationStatus, "Too many requests, please wait a moment", "error");
+      return;
+    }
+    if (!response.ok) {
+      setMessage(verificationStatus, "Could not resend. Please try again.", "error");
+      return;
+    }
+    setMessage(verificationStatus, data.message || "Verification email sent.", "success");
+  } catch {
+    setMessage(verificationStatus, "Could not resend. Please try again.", "error");
   }
 }
 
@@ -376,6 +477,12 @@ authForm.addEventListener("submit", (event) => {
   authenticate(event.submitter?.dataset.authAction || "login");
 });
 
+verificationResend.addEventListener("click", resendVerification);
+verificationBack.addEventListener("click", (event) => {
+  event.preventDefault();
+  showAuthForm();
+});
+
 addDocumentButton.addEventListener("click", () => documentPicker.click());
 documentPicker.addEventListener("change", () => uploadSelectedDocuments([...documentPicker.files]));
 configureDocumentPicker().catch((error) => {
@@ -399,6 +506,27 @@ if (accessToken) {
 } else {
   setAuthenticated(null);
 }
+
+function handleVerificationQuery() {
+  const url = new URL(window.location.href);
+  const verify = url.searchParams.get("verify");
+  if (verify === "success") {
+    setMessage(authMessage, "Email verified. You can now sign in.", "success");
+  } else if (verify === "invalid") {
+    showVerificationPanel(
+      "This link is invalid or expired. Enter your email to get a new one.",
+      "",
+      { keepForm: true, showBack: false, kind: "error" },
+    );
+  }
+  if (verify) {
+    // Preserve unrelated query parameters while removing only the verification result.
+    url.searchParams.delete("verify");
+    history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  }
+}
+
+handleVerificationQuery();
 
 function setLoading(isLoading) {
   sendButton.disabled = isLoading;

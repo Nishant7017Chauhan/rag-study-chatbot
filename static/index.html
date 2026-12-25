@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261201-1" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261225-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -85,6 +85,18 @@
                 </div>
               </div>
             </form>
+            <div id="verification-panel" class="verification-panel" hidden>
+              <p id="verification-message" class="verification-message" role="status"></p>
+              <p id="verification-email-row" class="verification-email-row">
+                <span>Email:</span>
+                <strong id="verification-email"></strong>
+              </p>
+              <div class="verification-actions">
+                <button id="verification-resend" type="button">Resend email</button>
+                <a id="verification-back" href="#">Back to sign in</a>
+              </div>
+              <p id="verification-status" class="document-message" role="status" aria-live="polite"></p>
+            </div>
           </div>
           <div id="documents-content" hidden>
             <div class="documents-heading">
@@ -158,6 +170,6 @@
         </form>
       </main>
     </div>
-    <script src="/static/app.js?v=20261201-1" defer></script>
+    <script src="/static/app.js?v=20261225-1" defer></script>
   </body>
 </html>
