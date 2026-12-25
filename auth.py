@@ -17,9 +17,9 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 try:
-    from ChatBot.repositories import SQLiteRepository
+    from ChatBot.factory import create_default_services
 except ImportError:  # pragma: no cover
-    from repositories import SQLiteRepository
+    from factory import create_default_services
 
 TOKEN_LIFETIME_SECONDS = 12 * 60 * 60
 PASSWORD_ITERATIONS = 310_000
@@ -31,7 +31,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 _auth_attempts: dict[tuple[str, str], deque[float]] = {}
 _auth_attempts_lock = threading.Lock()
 _last_auth_attempt_cleanup = 0.0
-_repository = SQLiteRepository()
+_repository, _ = create_default_services()
 
 
 def check_auth_rate_limit(request: Request, email: str) -> None:

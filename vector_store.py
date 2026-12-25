@@ -13,6 +13,7 @@ try:
         extract_document_pages as _extract_document_pages,
         extract_text as _extract_registered_text,
     )
+    from ChatBot.vector_store_interface import VectorStore
 except ImportError:  # pragma: no cover
     from config import BASE_DIR, get_client
     from document_extractors import (
@@ -20,6 +21,7 @@ except ImportError:  # pragma: no cover
         extract_document_pages as _extract_document_pages,
         extract_text as _extract_registered_text,
     )
+    from vector_store_interface import VectorStore
 
 DEFAULT_KNOWLEDGE_DIR = os.getenv("KNOWLEDGE_DIR", os.path.join(BASE_DIR, "data"))
 DEFAULT_VECTOR_DIR = os.getenv("VECTOR_DB_DIR", os.path.join(BASE_DIR, "data", "chroma"))
@@ -175,24 +177,15 @@ def index_uploaded_document(document_id: str, user_id: str, filename: str, path:
     if not chunks:
         return 0
 
-    collection = _user_documents_collection()
-    collection.add(
-        ids=[f"{document_id}:{index}" for index in range(len(chunks))],
-        documents=[text for _, text in chunks],
-        metadatas=[
-            {
-                "user_id": user_id,
-                "document_id": document_id,
-                "filename": filename,
-                "chunk_index": index,
-                "page_number": page_number,
-                "status": "processing",
-            }
-            for index, (page_number, _) in enumerate(chunks)
+    return add_chunks(
+        [
+            {"text": text, "page_number": page_number}
+            for page_number, text in chunks
         ],
+        user_id=user_id,
+        document_id=document_id,
+        filename=filename,
     )
-    search_user_documents.cache_clear()
-    return len(chunks)
 
 
 def set_uploaded_document_status(document_id: str, status: str) -> None:
@@ -217,6 +210,54 @@ def _delete_user_document_chunks(where: dict) -> int:
         collection.delete(ids=ids)
     search_user_documents.cache_clear()
     return len(ids)
+
+
+def _add_shared_chunks(collection, chunks: list[dict]) -> int:
+    collection.add(
+        ids=[chunk["id"] for chunk in chunks],
+        documents=[chunk["text"] for chunk in chunks],
+        metadatas=[
+            {
+                "source": chunk["source"],
+                "chunk_index": chunk["chunk_index"],
+                "page_number": chunk["page_number"],
+            }
+            for chunk in chunks
+        ],
+    )
+    return len(chunks)
+
+
+def add_chunks(
+    chunks: list[dict],
+    *,
+    user_id: str | None = None,
+    document_id: str | None = None,
+    filename: str | None = None,
+) -> int:
+    """Add shared or per-user chunks through the current Chroma collections."""
+    if user_id is not None and document_id is not None:
+        collection = _user_documents_collection()
+        collection.add(
+            ids=[f"{document_id}:{index}" for index in range(len(chunks))],
+            documents=[chunk["text"] for chunk in chunks],
+            metadatas=[
+                {
+                    "user_id": user_id,
+                    "document_id": document_id,
+                    "filename": filename,
+                    "chunk_index": index,
+                    "page_number": chunk["page_number"],
+                    "status": "processing",
+                }
+                for index, chunk in enumerate(chunks)
+            ],
+        )
+        search_user_documents.cache_clear()
+        return len(chunks)
+
+    collection = _chroma_collection()
+    return _add_shared_chunks(collection, chunks)
 
 
 def delete_uploaded_document_chunks(document_id: str, user_id: str) -> int:
@@ -301,18 +342,7 @@ def build_vector_index(knowledge_dir: str | None = None, chunk_size: int = 400, 
     if collection.count():
         collection.delete(ids=collection.get(include=[])["ids"])
     if chunks:
-        collection.add(
-            ids=[chunk["id"] for chunk in chunks],
-            documents=[chunk["text"] for chunk in chunks],
-            metadatas=[
-                {
-                    "source": chunk["source"],
-                    "chunk_index": chunk["chunk_index"],
-                    "page_number": chunk["page_number"],
-                }
-                for chunk in chunks
-            ],
-        )
+        _add_shared_chunks(collection, chunks)
     state_path = Path(DEFAULT_VECTOR_DIR) / "index_state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps({"sources": [str(path) for path in iter_documents(knowledge_dir)]}), encoding="utf-8")
@@ -337,3 +367,65 @@ def search_vector_store(query: str, top_k: int = 3) -> list[dict]:
         }
         for text, meta in zip(documents, metadatas)
     ]
+
+
+class ChromaVectorStore(VectorStore):
+    def add_chunks(
+        self,
+        chunks: list[dict],
+        *,
+        user_id: str | None = None,
+        document_id: str | None = None,
+        filename: str | None = None,
+    ) -> int:
+        return add_chunks(
+            chunks,
+            user_id=user_id,
+            document_id=document_id,
+            filename=filename,
+        )
+
+    def search_shared_chunks(self, query: str, top_k: int = 3) -> list[dict]:
+        return search_vector_store(query, top_k=top_k)
+
+    def search_user_chunks(
+        self, query: str, user_id: str, top_k: int = 3
+    ) -> list[dict]:
+        return search_user_documents(query, user_id=user_id, top_k=top_k)
+
+    def delete_chunks_by_document(
+        self, document_id: str, user_id: str
+    ) -> int:
+        return delete_uploaded_document_chunks(document_id, user_id)
+
+    def delete_chunks_by_user(self, user_id: str) -> int:
+        return delete_all_user_document_chunks(user_id)
+
+    def set_uploaded_document_status(
+        self, document_id: str, status: str
+    ) -> None:
+        set_uploaded_document_status(document_id, status)
+
+    def cleanup_orphaned_user_document_chunks(
+        self, valid_document_ids: set[str], delete: bool = False
+    ) -> int:
+        return cleanup_orphaned_user_document_chunks(valid_document_ids, delete)
+
+    def index_uploaded_document(
+        self, document_id: str, user_id: str, filename: str, path: Path
+    ) -> int:
+        return index_uploaded_document(document_id, user_id, filename, path)
+
+    def build_vector_index(
+        self,
+        knowledge_dir: str | None = None,
+        chunk_size: int = 400,
+        overlap: int = 80,
+    ) -> list[dict]:
+        return build_vector_index(knowledge_dir, chunk_size, overlap)
+
+    def iter_documents(self, knowledge_dir: str | None = None) -> list[Path]:
+        return iter_documents(knowledge_dir)
+
+    def default_knowledge_dir(self) -> str:
+        return DEFAULT_KNOWLEDGE_DIR

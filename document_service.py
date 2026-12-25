@@ -18,14 +18,8 @@ try:
         is_allowed_mime,
         validate_file_content,
     )
-    from ChatBot.repositories import DocumentQuotaExceeded, SQLiteRepository
-    from ChatBot.vector_store import (
-        delete_all_user_document_chunks,
-        delete_uploaded_document_chunks,
-        cleanup_orphaned_user_document_chunks,
-        index_uploaded_document,
-        set_uploaded_document_status,
-    )
+    from ChatBot.factory import create_default_services
+    from ChatBot.repositories import DocumentQuotaExceeded
 except ImportError:  # pragma: no cover
     from config import BASE_DIR
     from document_extractors import (
@@ -34,14 +28,8 @@ except ImportError:  # pragma: no cover
         is_allowed_mime,
         validate_file_content,
     )
-    from repositories import DocumentQuotaExceeded, SQLiteRepository
-    from vector_store import (
-        delete_all_user_document_chunks,
-        delete_uploaded_document_chunks,
-        cleanup_orphaned_user_document_chunks,
-        index_uploaded_document,
-        set_uploaded_document_status,
-    )
+    from factory import create_default_services
+    from repositories import DocumentQuotaExceeded
 
 logger = logging.getLogger(__name__)
 ALLOWED_EXTENSIONS = frozenset(SUPPORTED_EXTENSIONS)
@@ -65,7 +53,16 @@ if _cleanup_flag not in {"true", "false"}:
     raise RuntimeError("ENABLE_ORPHAN_CLEANUP must be true or false.")
 ENABLE_ORPHAN_CLEANUP = _cleanup_flag == "true"
 STAGING_FILE_GRACE_SECONDS = 300
-_repository = SQLiteRepository()
+_repository, _vector_store = create_default_services()
+
+
+def cleanup_orphaned_user_document_chunks(
+    valid_document_ids: set[str], delete: bool = False
+) -> int:
+    """Compatibility wrapper around the default vector-store interface."""
+    return _vector_store.cleanup_orphaned_user_document_chunks(
+        valid_document_ids, delete
+    )
 
 
 def _clean_filename(filename: str | None) -> str:
@@ -193,7 +190,7 @@ def _register_staged_uploads(staged_files: list[dict]) -> tuple[list[dict], list
 def _process_document(document_id: str, user_id: str, filename: str, path: str) -> None:
     """Keep slow extraction and embedding off the upload response path."""
     try:
-        chunk_count = index_uploaded_document(
+        chunk_count = _vector_store.index_uploaded_document(
             document_id=document_id,
             user_id=user_id,
             filename=filename,
@@ -204,9 +201,9 @@ def _process_document(document_id: str, user_id: str, filename: str, path: str) 
                 raise ValueError("No text found in PDF; it may be scanned or image-only.")
             raise ValueError("No text found in document.")
         if not _repository.document_exists(document_id, user_id):
-            delete_uploaded_document_chunks(document_id, user_id)
+            _vector_store.delete_chunks_by_document(document_id, user_id)
             return
-        set_uploaded_document_status(document_id, "ready")
+        _vector_store.set_uploaded_document_status(document_id, "ready")
     except Exception as exc:
         reason = str(exc).strip() or "Document processing failed."
         _repository.set_document_status(
@@ -278,7 +275,7 @@ def _document_file_path(row, user_id: str) -> Path | None:
 
 def _delete_document_record(row, user_id: str) -> None:
     path = _document_file_path(row, user_id)
-    delete_uploaded_document_chunks(row["id"], user_id)
+    _vector_store.delete_chunks_by_document(row["id"], user_id)
     if path is not None:
         path.unlink(missing_ok=True)
     _repository.delete_document(row["id"], user_id)
@@ -299,7 +296,7 @@ def delete_all_user_documents(user_id: str) -> int:
     for row in rows:
         _delete_document_record(row, user_id)
 
-    delete_all_user_document_chunks(user_id)
+    _vector_store.delete_chunks_by_user(user_id)
     user_directory = _user_upload_directory(user_id)
     if user_directory.exists():
         for path in user_directory.iterdir():

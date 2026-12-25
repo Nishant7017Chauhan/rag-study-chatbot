@@ -43,7 +43,7 @@ try:
         MIN_PASSWORD_LENGTH,
     )
     from ChatBot.chatbot import AllModelsFailedError, chat_once
-    from ChatBot.repositories import SQLiteRepository
+    from ChatBot.factory import create_default_services
     from ChatBot import mailer
     from ChatBot.document_service import (
         ALLOWED_EXTENSIONS,
@@ -69,7 +69,7 @@ except ImportError:
         MIN_PASSWORD_LENGTH,
     )
     from chatbot import AllModelsFailedError, chat_once
-    from repositories import SQLiteRepository
+    from factory import create_default_services
     import mailer
     from document_service import (
         ALLOWED_EXTENSIONS,
@@ -180,7 +180,7 @@ def _save_sessions() -> None:
 
 _sessions: dict[str, list[str]] = {}  # Deprecated: only used for migration/legacy
 _frontend_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "index.html")
-_repository = SQLiteRepository()
+_repository, _ = create_default_services()
 _repository.initialize_database()
 
 

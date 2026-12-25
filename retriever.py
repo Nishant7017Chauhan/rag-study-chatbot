@@ -9,9 +9,22 @@ except ImportError:  # pragma: no cover - fallback for direct script execution
     from knowledge_base import ensure_index
 
 try:
-    from ChatBot.vector_store import search_user_documents, search_vector_store
+    from ChatBot.factory import create_default_services
 except ImportError:  # pragma: no cover - fallback for direct script execution
-    from vector_store import search_user_documents, search_vector_store
+    from factory import create_default_services
+
+
+_vector_store = create_default_services()[1]
+
+
+def search_vector_store(query: str, top_k: int = 3) -> list[dict]:
+    return _vector_store.search_shared_chunks(query, top_k)
+
+
+def search_user_documents(
+    query: str, user_id: str, top_k: int = 3
+) -> list[dict]:
+    return _vector_store.search_user_chunks(query, user_id, top_k)
 
 
 def _tokenize(text: str):

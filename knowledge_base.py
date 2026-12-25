@@ -2,11 +2,26 @@ import json
 from pathlib import Path
 
 try:
-    from ChatBot.vector_store import DEFAULT_KNOWLEDGE_DIR, build_vector_index, iter_documents
+    from ChatBot.factory import create_default_services
 except ImportError:  # pragma: no cover - fallback for direct script execution
-    from vector_store import DEFAULT_KNOWLEDGE_DIR, build_vector_index, iter_documents
+    from factory import create_default_services
 
+
+_vector_store = create_default_services()[1]
+DEFAULT_KNOWLEDGE_DIR = _vector_store.default_knowledge_dir()
 DEFAULT_INDEX_PATH = str(Path(DEFAULT_KNOWLEDGE_DIR).parent / "knowledge_index.json")
+
+
+def build_vector_index(
+    knowledge_dir: str | None = None,
+    chunk_size: int = 400,
+    overlap: int = 80,
+) -> list[dict]:
+    return _vector_store.build_vector_index(knowledge_dir, chunk_size, overlap)
+
+
+def iter_documents(knowledge_dir: str | None = None) -> list[Path]:
+    return _vector_store.iter_documents(knowledge_dir)
 
 
 def build_index(knowledge_dir: str | None = None, index_path: str | None = None, chunk_size: int = 400, overlap: int = 80, force: bool = False):
