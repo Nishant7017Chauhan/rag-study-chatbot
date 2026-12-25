@@ -12,13 +12,13 @@ from fastapi import BackgroundTasks, HTTPException, UploadFile
 
 try:
     from ChatBot.config import BASE_DIR
-    from ChatBot.database import get_connection
     from ChatBot.document_extractors import (
         OCR_ENABLED,
         SUPPORTED_EXTENSIONS,
         is_allowed_mime,
         validate_file_content,
     )
+    from ChatBot.repositories import DocumentQuotaExceeded, SQLiteRepository
     from ChatBot.vector_store import (
         delete_all_user_document_chunks,
         delete_uploaded_document_chunks,
@@ -28,13 +28,13 @@ try:
     )
 except ImportError:  # pragma: no cover
     from config import BASE_DIR
-    from database import get_connection
     from document_extractors import (
         OCR_ENABLED,
         SUPPORTED_EXTENSIONS,
         is_allowed_mime,
         validate_file_content,
     )
+    from repositories import DocumentQuotaExceeded, SQLiteRepository
     from vector_store import (
         delete_all_user_document_chunks,
         delete_uploaded_document_chunks,
@@ -65,6 +65,7 @@ if _cleanup_flag not in {"true", "false"}:
     raise RuntimeError("ENABLE_ORPHAN_CLEANUP must be true or false.")
 ENABLE_ORPHAN_CLEANUP = _cleanup_flag == "true"
 STAGING_FILE_GRACE_SECONDS = 300
+_repository = SQLiteRepository()
 
 
 def _clean_filename(filename: str | None) -> str:
@@ -83,22 +84,14 @@ def _save_failed_document(user_id: str, filename: str, size: int, reason: str) -
         "created_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
         "duplicate": False,
     }
-    with get_connection() as connection:
-        connection.execute(
-            "INSERT INTO documents "
-            "(id, user_id, filename, file_path, file_size, sha256, status, error, created_at) "
-            "VALUES (?, ?, ?, '', ?, ?, 'failed', ?, ?)",
-            (
-                document["id"],
-                user_id,
-                filename,
-                size,
-                f"rejected:{uuid.uuid4().hex}",
-                reason[:500],
-                document["created_at"],
-            ),
-        )
-        connection.commit()
+    _repository.save_failed_document(
+        document["id"],
+        user_id,
+        filename,
+        size,
+        reason,
+        document["created_at"],
+    )
     return document
 
 
@@ -187,96 +180,14 @@ def _public_document(row, duplicate: bool = False) -> dict:
 
 def _register_staged_uploads(staged_files: list[dict]) -> tuple[list[dict], list[dict]]:
     """Reserve each user/content hash once so duplicates are never re-embedded."""
-    results = []
-    queued = []
-    moved_paths: list[Path] = []
     try:
-        with get_connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            # Serialize quota checks with inserts so concurrent uploads cannot oversubscribe.
-            usage = connection.execute(
-                "SELECT COUNT(*) AS document_count, COALESCE(SUM(file_size), 0) AS storage_bytes "
-                "FROM documents WHERE user_id = ? AND file_path <> ''",
-                (staged_files[0]["user_id"],),
-            ).fetchone()
-            document_count = usage["document_count"]
-            storage_bytes = usage["storage_bytes"]
-            for staged in staged_files:
-                existing = connection.execute(
-                    "SELECT id, filename, file_size, status, error, created_at "
-                    "FROM documents WHERE user_id = ? AND sha256 = ?",
-                    (staged["user_id"], staged["sha256"]),
-                ).fetchone()
-                if existing:
-                    results.append(_public_document(existing, duplicate=True))
-                    continue
-
-                if document_count >= MAX_DOCS_PER_USER:
-                    raise HTTPException(
-                        status_code=429,
-                        detail=(
-                            f"You have reached the {MAX_DOCS_PER_USER}-document limit. "
-                            "Delete a document before uploading more."
-                        ),
-                    )
-                if storage_bytes + staged["file_size"] > MAX_USER_STORAGE_BYTES:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=(
-                            f"This upload would exceed your {MAX_USER_STORAGE_MB} MB total "
-                            "storage limit. Delete documents or upload a smaller file."
-                        ),
-                    )
-
-                document_id = str(uuid.uuid4())
-                destination = staged["user_directory"] / f"{document_id}{staged['extension']}"
-                os.replace(staged["temporary_path"], destination)
-                moved_paths.append(destination)
-                created_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-                connection.execute(
-                    "INSERT INTO documents "
-                    "(id, user_id, filename, file_path, file_size, sha256, status, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'processing', ?)",
-                    (
-                        document_id,
-                        staged["user_id"],
-                        staged["filename"],
-                        str(destination),
-                        staged["file_size"],
-                        staged["sha256"],
-                        created_at,
-                    ),
-                )
-                results.append(
-                    {
-                        "id": document_id,
-                        "filename": staged["filename"],
-                        "size": staged["file_size"],
-                        "status": "processing",
-                        "error": None,
-                        "created_at": created_at,
-                        "duplicate": False,
-                    }
-                )
-                queued.append(
-                    {
-                        "id": document_id,
-                        "user_id": staged["user_id"],
-                        "filename": staged["filename"],
-                        "path": str(destination),
-                    }
-                )
-                document_count += 1
-                storage_bytes += staged["file_size"]
-            connection.commit()
-    except Exception:
-        for path in moved_paths:
-            path.unlink(missing_ok=True)
-        raise
-    finally:
-        for staged in staged_files:
-            staged["temporary_path"].unlink(missing_ok=True)
-    return results, queued
+        return _repository.register_staged_uploads(
+            staged_files,
+            MAX_DOCS_PER_USER,
+            MAX_USER_STORAGE_BYTES,
+        )
+    except DocumentQuotaExceeded as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 def _process_document(document_id: str, user_id: str, filename: str, path: str) -> None:
@@ -292,32 +203,19 @@ def _process_document(document_id: str, user_id: str, filename: str, path: str) 
             if Path(path).suffix.lower() == ".pdf":
                 raise ValueError("No text found in PDF; it may be scanned or image-only.")
             raise ValueError("No text found in document.")
-        with get_connection() as connection:
-            document_exists = connection.execute(
-                "SELECT 1 FROM documents WHERE id = ? AND user_id = ?",
-                (document_id, user_id),
-            ).fetchone()
-        if document_exists is None:
+        if not _repository.document_exists(document_id, user_id):
             delete_uploaded_document_chunks(document_id, user_id)
             return
         set_uploaded_document_status(document_id, "ready")
     except Exception as exc:
         reason = str(exc).strip() or "Document processing failed."
-        with get_connection() as connection:
-            connection.execute(
-                "UPDATE documents SET status = 'failed', error = ? WHERE id = ? AND user_id = ?",
-                (reason[:500], document_id, user_id),
-            )
-            connection.commit()
+        _repository.set_document_status(
+            document_id, user_id, "failed", reason[:500]
+        )
         logger.exception("Document processing failed for document_id=%s", document_id)
         return
 
-    with get_connection() as connection:
-        connection.execute(
-            "UPDATE documents SET status = 'ready', error = NULL WHERE id = ? AND user_id = ?",
-            (document_id, user_id),
-        )
-        connection.commit()
+    _repository.set_document_status(document_id, user_id, "ready")
 
 
 async def upload_documents(
@@ -356,12 +254,7 @@ async def upload_documents(
 
 def list_user_documents(user_id: str) -> list[dict]:
     """Scope listing in SQL so one account cannot enumerate another's uploads."""
-    with get_connection() as connection:
-        rows = connection.execute(
-            "SELECT id, filename, file_size, status, error, created_at "
-            "FROM documents WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
-            (user_id,),
-        ).fetchall()
+    rows = _repository.list_user_documents(user_id)
     return [_public_document(row) for row in rows]
 
 
@@ -388,21 +281,12 @@ def _delete_document_record(row, user_id: str) -> None:
     delete_uploaded_document_chunks(row["id"], user_id)
     if path is not None:
         path.unlink(missing_ok=True)
-    with get_connection() as connection:
-        connection.execute(
-            "DELETE FROM documents WHERE id = ? AND user_id = ?",
-            (row["id"], user_id),
-        )
-        connection.commit()
+    _repository.delete_document(row["id"], user_id)
 
 
 def delete_user_document(user_id: str, document_id: str) -> bool:
     """Delete an owned upload and its vector chunks; unknown or foreign IDs are hidden."""
-    with get_connection() as connection:
-        row = connection.execute(
-            "SELECT id, user_id, file_path FROM documents WHERE id = ? AND user_id = ?",
-            (document_id, user_id),
-        ).fetchone()
+    row = _repository.get_document_for_delete(document_id, user_id)
     if row is None:
         return False
     _delete_document_record(row, user_id)
@@ -411,11 +295,7 @@ def delete_user_document(user_id: str, document_id: str) -> bool:
 
 def delete_all_user_documents(user_id: str) -> int:
     """Remove indexed uploads, stored files, and any orphan chunks/files for one account."""
-    with get_connection() as connection:
-        rows = connection.execute(
-            "SELECT id, user_id, file_path FROM documents WHERE user_id = ?",
-            (user_id,),
-        ).fetchall()
+    rows = _repository.get_all_user_documents(user_id)
     for row in rows:
         _delete_document_record(row, user_id)
 
@@ -451,22 +331,16 @@ def cleanup_orphaned_uploads() -> tuple[int, int]:
     removed_count = 0
     deleted_chunk_count = 0
     candidate_count = 0
-    with get_connection() as connection:
+    with _repository.begin_document_transaction() as transaction:
         # Serialize cleanup with upload registration, which also uses BEGIN IMMEDIATE.
-        connection.execute("BEGIN IMMEDIATE")
-        rows = connection.execute("SELECT id, file_path FROM documents").fetchall()
+        rows = transaction.get_all_documents_for_cleanup()
         valid_document_ids = {row["id"] for row in rows}
         registered_paths = {
             Path(os.path.abspath(row["file_path"]))
             for row in rows
             if row["file_path"]
         }
-        cursor = connection.execute(
-            "UPDATE documents SET status = 'failed', "
-            "error = 'Processing was interrupted by an application restart.' "
-            "WHERE status = 'processing'"
-        )
-        failed_count = cursor.rowcount
+        failed_count = transaction.mark_processing_documents_failed()
 
         orphan_paths = []
         if upload_root.exists():
@@ -509,8 +383,6 @@ def cleanup_orphaned_uploads() -> tuple[int, int]:
             )
             if ENABLE_ORPHAN_CLEANUP:
                 deleted_chunk_count = chunk_candidates
-
-        connection.commit()
 
     logger.info(
         "Startup cleanup (%s): %d orphan files found, %d files removed, "

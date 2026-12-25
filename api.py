@@ -43,20 +43,7 @@ try:
         MIN_PASSWORD_LENGTH,
     )
     from ChatBot.chatbot import AllModelsFailedError, chat_once
-    from ChatBot.database import (
-        initialize_database,
-        get_user_sessions,
-        get_session,
-        save_session,
-        delete_session,
-        delete_all_sessions,
-        delete_user_account,
-        consume_verification_token,
-        create_verification_token,
-        get_user_by_email,
-        is_email_verified,
-        set_email_verified,
-    )
+    from ChatBot.repositories import SQLiteRepository
     from ChatBot import mailer
     from ChatBot.document_service import (
         ALLOWED_EXTENSIONS,
@@ -82,20 +69,7 @@ except ImportError:
         MIN_PASSWORD_LENGTH,
     )
     from chatbot import AllModelsFailedError, chat_once
-    from database import (
-        initialize_database,
-        get_user_sessions,
-        get_session,
-        save_session,
-        delete_session,
-        delete_all_sessions,
-        delete_user_account,
-        consume_verification_token,
-        create_verification_token,
-        get_user_by_email,
-        is_email_verified,
-        set_email_verified,
-    )
+    from repositories import SQLiteRepository
     import mailer
     from document_service import (
         ALLOWED_EXTENSIONS,
@@ -206,7 +180,8 @@ def _save_sessions() -> None:
 
 _sessions: dict[str, list[str]] = {}  # Deprecated: only used for migration/legacy
 _frontend_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "index.html")
-initialize_database()
+_repository = SQLiteRepository()
+_repository.initialize_database()
 
 
 class ChatRequest(BaseModel):
@@ -248,7 +223,7 @@ class EmailRequest(BaseModel):
 
 def _send_verification_email(user: dict) -> None:
     """Create a fresh token and build the same verification mail used by register."""
-    raw_token = create_verification_token(user["id"])
+    raw_token = _repository.create_verification_token(user["id"])
     app_base_url = os.getenv("APP_BASE_URL", "").rstrip("/")
     verify_link = f"{app_base_url}/api/auth/verify?token={raw_token}"
     mailer.send_email(
@@ -282,7 +257,7 @@ def register(request: Request, auth_request: AuthRequest):
         raise HTTPException(status_code=409, detail="An account with that email already exists.")
 
     if not _require_email_verification():
-        set_email_verified(user["id"], verified=True)
+        _repository.set_email_verified(user["id"], verified=True)
         try:
             token = create_access_token(user["id"])
         except RuntimeError as exc:
@@ -310,7 +285,7 @@ def register(request: Request, auth_request: AuthRequest):
 @app.get("/api/auth/verify")
 def verify_email(token: str | None = None):
     """Consume a verification token without revealing why it was rejected."""
-    if token and consume_verification_token(token):
+    if token and _repository.consume_verification_token(token):
         return RedirectResponse(url="/?verify=success", status_code=303)
     return RedirectResponse(url="/?verify=invalid", status_code=303)
 
@@ -326,8 +301,8 @@ def resend_verification(request: Request, email_request: EmailRequest):
     if not _require_email_verification():
         return generic_response
 
-    user = get_user_by_email(email_request.email)
-    if user is None or is_email_verified(user["id"]):
+    user = _repository.get_user_by_email(email_request.email)
+    if user is None or _repository.is_email_verified(user["id"]):
         return generic_response
 
     try:
@@ -351,7 +326,7 @@ def login(request: Request, auth_request: AuthRequest):
             detail="Invalid email or password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    if _require_email_verification() and not is_email_verified(user["id"]):
+    if _require_email_verification() and not _repository.is_email_verified(user["id"]):
         raise HTTPException(status_code=403, detail="Please verify your email")
     try:
         token = create_access_token(user["id"])
@@ -370,7 +345,7 @@ def current_user(user: dict = Depends(get_current_user)):
 def delete_my_account(user: dict = Depends(get_current_user)):
     """Delete the signed-in account and its documents, chunks, and chat history."""
     delete_all_user_documents(user["id"])
-    if not delete_user_account(user["id"]):
+    if not _repository.delete_all_user_data(user["id"]):
         raise HTTPException(status_code=404, detail="Account not found.")
     return {"deleted": True}
 
@@ -424,7 +399,7 @@ def get_supported_document_types():
 def ingest(user: dict = Depends(get_current_user)):
     """Scan KNOWLEDGE_DIR and rebuild the persistent vector collection."""
     if (
-        not is_email_verified(user["id"])
+        not _repository.is_email_verified(user["id"])
         or user["email"].strip().casefold() not in _admin_emails
     ):
         raise HTTPException(status_code=403, detail="Admin access required.")
@@ -468,11 +443,11 @@ def chat(
             )
 
         # Authenticated user: load and persist history in SQLite
-        history = get_session(user["id"], request.session_id) or []
+        history = _repository.get_session(user["id"], request.session_id) or []
         reply, updated_history, sources, citations = chat_once(
             message, history, user_id=user["id"], return_citations=True
         )
-        save_session(user["id"], request.session_id, updated_history)
+        _repository.save_session(user["id"], request.session_id, updated_history)
         return ChatResponse(
             reply=reply,
             sources=sources,
@@ -500,7 +475,7 @@ def chat(
 @app.get("/history", response_model=list[HistoryResponse])
 def list_history(user: dict = Depends(get_current_user)):
     """Return the history for every chat session for the signed-in user."""
-    sessions = get_user_sessions(user["id"])
+    sessions = _repository.get_user_sessions(user["id"])
     return [
         HistoryResponse(
             session_id=session_id,
@@ -515,7 +490,7 @@ def list_history(user: dict = Depends(get_current_user)):
 @app.get("/history/{session_id}", response_model=HistoryResponse)
 def get_history(session_id: str, user: dict = Depends(get_current_user)):
     """Return the messages stored for one chat session for the signed-in user."""
-    messages = get_session(user["id"], session_id)
+    messages = _repository.get_session(user["id"], session_id)
     if messages is None:
         raise HTTPException(status_code=404, detail="session history not found")
     return HistoryResponse(
@@ -529,7 +504,7 @@ def get_history(session_id: str, user: dict = Depends(get_current_user)):
 @app.delete("/history", status_code=200)
 def delete_all_history(user: dict = Depends(get_current_user)):
     """Delete the history for every chat session for the signed-in user."""
-    deleted_count = delete_all_sessions(user["id"])
+    deleted_count = _repository.delete_all_sessions(user["id"])
     return {"deleted_count": deleted_count}
 
 
@@ -537,7 +512,7 @@ def delete_all_history(user: dict = Depends(get_current_user)):
 @app.delete("/history/{session_id}")
 def delete_history(session_id: str, user: dict = Depends(get_current_user)):
     """Delete the history for one chat session for the signed-in user."""
-    deleted = delete_session(user["id"], session_id)
+    deleted = _repository.delete_session(user["id"], session_id)
     return {"deleted": deleted, "session_id": session_id}
 
 
@@ -545,7 +520,7 @@ def delete_history(session_id: str, user: dict = Depends(get_current_user)):
 @app.delete("/chat/{session_id}")
 def clear_session(session_id: str, user: dict = Depends(get_current_user)):
     """Backward-compatible alias for deleting one session's history."""
-    deleted = delete_session(user["id"], session_id)
+    deleted = _repository.delete_session(user["id"], session_id)
     return {"cleared": deleted, "session_id": session_id}
 #
 # NOTE: The legacy history.json is no longer used. To migrate old chat history, run:

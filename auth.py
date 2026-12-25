@@ -8,7 +8,6 @@ import json
 import os
 import re
 import secrets
-import sqlite3
 import threading
 import time
 import uuid
@@ -18,9 +17,9 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 try:
-    from ChatBot.database import get_connection
+    from ChatBot.repositories import SQLiteRepository
 except ImportError:  # pragma: no cover
-    from database import get_connection
+    from repositories import SQLiteRepository
 
 TOKEN_LIFETIME_SECONDS = 12 * 60 * 60
 PASSWORD_ITERATIONS = 310_000
@@ -32,6 +31,7 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 _auth_attempts: dict[tuple[str, str], deque[float]] = {}
 _auth_attempts_lock = threading.Lock()
 _last_auth_attempt_cleanup = 0.0
+_repository = SQLiteRepository()
 
 
 def check_auth_rate_limit(request: Request, email: str) -> None:
@@ -136,27 +136,16 @@ def create_user(email: str, password: str) -> dict | None:
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     password_hash = hash_password(password)
-    try:
-        with get_connection() as connection:
-            connection.execute(
-                "INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                (user["id"], normalized_email, password_hash, user["created_at"]),
-            )
-            connection.commit()
-    except sqlite3.IntegrityError as exc:
-        if "UNIQUE constraint failed: users.email" in str(exc):
-            return None
-        raise
+    if not _repository.create_user(
+        user["id"], normalized_email, password_hash, user["created_at"]
+    ):
+        return None
     return user
 
 
 def authenticate_user(email: str, password: str) -> dict | None:
     """Compare password hashes without exposing whether an email is registered."""
-    with get_connection() as connection:
-        user = connection.execute(
-            "SELECT id, email, password_hash FROM users WHERE email = ? COLLATE NOCASE",
-            (email.strip(),),
-        ).fetchone()
+    user = _repository.get_user_credentials(email)
     if user is None:
         verify_password(password, _DUMMY_PASSWORD_HASH)
         return None
@@ -203,10 +192,7 @@ def _user_from_token(token: str) -> dict:
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
-    with get_connection() as connection:
-        user = connection.execute(
-            "SELECT id, email FROM users WHERE id = ?", (payload["sub"],)
-        ).fetchone()
+    user = _repository.get_user_by_id(payload["sub"])
     if user is None:
         raise HTTPException(status_code=401, detail="Account not found.")
     return {"id": user["id"], "email": user["email"]}
