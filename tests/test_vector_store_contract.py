@@ -68,7 +68,7 @@ def vector_store(request, tmp_path, monkeypatch):
             None,
         )
         vector_store_module.clear_vector_cache()
-        yield vector_store_module.ChromaVectorStore(), fake_models
+        yield vector_store_module.ChromaVectorStore(), fake_models, None
         vector_store_module.clear_vector_cache()
         return
 
@@ -106,7 +106,7 @@ def vector_store(request, tmp_path, monkeypatch):
         monkeypatch.setenv("EMBEDDING_DIMENSIONS", "768")
         monkeypatch.setattr(pgvector_store, "get_client", lambda: fake_client)
         repository = PostgresRepository(search_path=schema)
-        yield pgvector_store.PgVectorStore(repository), fake_models
+        yield pgvector_store.PgVectorStore(repository), fake_models, repository
         repository.close()
     finally:
         admin.execute(
@@ -117,7 +117,31 @@ def vector_store(request, tmp_path, monkeypatch):
         admin.close()
 
 
-def _add_user_chunks(store, user_id, document_id, text, source, page_number):
+def _add_user_chunks(
+    store,
+    repository,
+    user_id,
+    document_id,
+    text,
+    source,
+    page_number,
+):
+    if repository is not None:
+        repository.create_user(
+            user_id,
+            f"{user_id}-{uuid.uuid4().hex}@example.com",
+            "hash",
+            "2026-01-01T00:00:00+00:00",
+        )
+        repository.save_failed_document(
+            document_id,
+            user_id,
+            source,
+            1,
+            "test setup",
+            "2026-01-01T00:00:00+00:00",
+        )
+
     store.add_chunks(
         [{"text": text, "page_number": page_number}],
         user_id=user_id,
@@ -128,7 +152,7 @@ def _add_user_chunks(store, user_id, document_id, text, source, page_number):
 
 
 def test_vector_store_search_contract(vector_store):
-    store, fake_models = vector_store
+    store, fake_models, repository = vector_store
     store.add_chunks(
         [
             {
@@ -149,6 +173,7 @@ def test_vector_store_search_contract(vector_store):
     )
     _add_user_chunks(
         store,
+        repository,
         "user-1",
         "document-1",
         "user closest",
@@ -157,6 +182,7 @@ def test_vector_store_search_contract(vector_store):
     )
     _add_user_chunks(
         store,
+        repository,
         "user-2",
         "document-2",
         "other closest",
@@ -179,7 +205,7 @@ def test_vector_store_search_contract(vector_store):
 
 
 def test_vector_store_delete_contract(vector_store):
-    store, _ = vector_store
+    store, _, repository = vector_store
     store.add_chunks(
         [
             {
@@ -193,6 +219,7 @@ def test_vector_store_delete_contract(vector_store):
     )
     _add_user_chunks(
         store,
+        repository,
         "user-1",
         "document-1",
         "user closest",
@@ -201,6 +228,7 @@ def test_vector_store_delete_contract(vector_store):
     )
     _add_user_chunks(
         store,
+        repository,
         "user-2",
         "document-2",
         "other closest",
@@ -221,7 +249,7 @@ def test_vector_store_delete_contract(vector_store):
 
 
 def test_postgres_wrong_embedding_dimension_fails_clearly(vector_store):
-    store, fake_models = vector_store
+    store, fake_models, _ = vector_store
     if store.__class__.__name__ != "PgVectorStore":
         pytest.skip("Wrong-dimension validation is PostgreSQL-specific")
 
@@ -238,3 +266,36 @@ def test_postgres_wrong_embedding_dimension_fails_clearly(vector_store):
                 }
             ]
         )
+
+
+def test_postgres_missing_document_foreign_key_is_enforced(vector_store):
+    store, _, repository = vector_store
+    if store.__class__.__name__ != "PgVectorStore":
+        pytest.skip("Foreign-key validation is PostgreSQL-specific")
+
+    user_id = f"missing-document-user-{uuid.uuid4().hex}"
+    document_id = f"missing-document-{uuid.uuid4().hex}"
+    repository.create_user(
+        user_id,
+        f"{user_id}@example.com",
+        "hash",
+        "2026-01-01T00:00:00+00:00",
+    )
+
+    from psycopg.errors import ForeignKeyViolation
+
+    with pytest.raises(ForeignKeyViolation):
+        store.add_chunks(
+            [{"text": "user closest", "page_number": 1}],
+            user_id=user_id,
+            document_id=document_id,
+            filename="missing.pdf",
+        )
+
+    with repository.connection() as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS chunk_count FROM chunks "
+            "WHERE document_id = %s",
+            (document_id,),
+        ).fetchone()
+    assert row["chunk_count"] == 0
