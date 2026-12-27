@@ -127,14 +127,15 @@ class PgVectorStore(VectorStore):
 
         # Insert in batches so a large document does not use one huge query.
         with self._repository.connection() as connection:
-            for start in range(0, len(rows), EMBEDDING_BATCH_SIZE):
-                connection.executemany(
-                    "INSERT INTO chunks "
-                    "(id, document_id, user_id, source, page_number, "
-                    "chunk_index, content, embedding, created_at) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s)",
-                    rows[start : start + EMBEDDING_BATCH_SIZE],
-                )
+            with connection.cursor() as cursor:
+                for start in range(0, len(rows), EMBEDDING_BATCH_SIZE):
+                    cursor.executemany(
+                        "INSERT INTO chunks "
+                        "(id, document_id, user_id, source, page_number, "
+                        "chunk_index, content, embedding, created_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s::vector, %s)",
+                        rows[start : start + EMBEDDING_BATCH_SIZE],
+                    )
         return len(rows)
 
     def _search(
