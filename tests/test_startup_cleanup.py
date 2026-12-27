@@ -122,7 +122,10 @@ def test_startup_dry_run_logs_orphans_and_fails_interrupted_documents(
     ) = prepare_cleanup(tmp_path, monkeypatch, delete_orphans=False)
 
     with TestClient(api.app) as client:
-        assert client.get("/health").json() == {"status": "ok"}
+        assert client.get("/health").json() == {
+            "status": "ok",
+            "backend": "sqlite",
+        }
 
     assert registered_file.exists()
     assert stuck_file.exists()
@@ -131,7 +134,7 @@ def test_startup_dry_run_logs_orphans_and_fails_interrupted_documents(
     assert active_upload.exists()
     assert "would remove orphan upload file" in caplog.text
     assert str(orphan_file) in caplog.text
-    assert "would remove 1 orphan Chroma chunks" in caplog.text
+    assert "would remove 1 orphan vector chunks" in caplog.text
     assert "orphan:0" in collection.records
     with database.get_connection() as connection:
         stuck = connection.execute(
