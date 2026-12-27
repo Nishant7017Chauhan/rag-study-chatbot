@@ -124,6 +124,11 @@ def _embedding_function():
     return GeminiEmbeddingFunction()
 
 
+@lru_cache(maxsize=128)
+def _embed_query(query: str) -> list[float]:
+    return _embedding_function().embed_query([query])[0]
+
+
 def _chroma_collection():
     global _collection
     if _collection is not None:
@@ -155,6 +160,7 @@ def _user_documents_collection():
 def clear_vector_cache():
     search_vector_store.cache_clear()
     search_user_documents.cache_clear()
+    _embed_query.cache_clear()
 
 
 def extract_document_pages(path: Path) -> list[tuple[int, str]]:
@@ -298,20 +304,22 @@ def search_user_documents(query: str, user_id: str, top_k: int = 3) -> list[dict
     if not count:
         return []
     result = collection.query(
-        query_texts=[query],
+        query_embeddings=[_embed_query(query)],
         n_results=min(top_k, count),
         where={"$and": [{"user_id": user_id}, {"status": "ready"}]},
     )
     documents = result.get("documents", [[]])[0]
     metadatas = result.get("metadatas", [[]])[0]
+    distances = result.get("distances", [[]])[0]
     return [
         {
             "text": text,
             "source": metadata.get("filename", "uploaded document"),
             "chunk_index": metadata.get("chunk_index", 0),
             "page_number": metadata.get("page_number", 0),
+            "score": distance,
         }
-        for text, metadata in zip(documents, metadatas)
+        for text, metadata, distance in zip(documents, metadatas, distances)
     ]
 
 
@@ -355,17 +363,22 @@ def search_vector_store(query: str, top_k: int = 3) -> list[dict]:
     collection = _chroma_collection()
     if not collection.count():
         return []
-    result = collection.query(query_texts=[query], n_results=top_k)
+    result = collection.query(
+        query_embeddings=[_embed_query(query)],
+        n_results=top_k,
+    )
     documents = result.get("documents", [[]])[0]
     metadatas = result.get("metadatas", [[]])[0]
+    distances = result.get("distances", [[]])[0]
     return [
         {
             "text": text,
             "source": meta.get("source", "unknown"),
             "chunk_index": meta.get("chunk_index", 0),
             "page_number": meta.get("page_number", 0),
+            "score": distance,
         }
-        for text, meta in zip(documents, metadatas)
+        for text, meta, distance in zip(documents, metadatas, distances)
     ]
 
 

@@ -98,6 +98,11 @@ class PostgresRepository(Repository):
             )
             raise
 
+    @contextmanager
+    def connection(self):
+        with self._connection() as connection:
+            yield connection
+
     def close(self) -> None:
         if self._pool is not None:
             self._pool.close()
