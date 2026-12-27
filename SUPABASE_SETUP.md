@@ -20,3 +20,7 @@ Use these steps to create the database for the chatbot.
 10. Replace `<your pooler connection string>` only inside your local `.env`. Do not share it or commit it.
 
 The SQL file fixes the embedding dimension at 768. If you change the dimension later, you must re-embed every chunk and rebuild the vector data.
+
+When `DATABASE_URL` is set, the app selects PostgreSQL and pgvector. When it is not set, the app uses SQLite and Chroma. The app does not create PostgreSQL tables automatically; the schema must already be applied from `ChatBot/migrations/postgres/001_init.sql`.
+
+At startup, the app validates the database connection and the `chunks.embedding` dimension. Missing tables produce a message pointing to this setup guide. `/health` includes the active backend name.
