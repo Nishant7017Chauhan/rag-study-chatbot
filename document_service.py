@@ -374,7 +374,7 @@ def cleanup_orphaned_uploads() -> tuple[int, int]:
         if chunk_candidates:
             action = "removed" if ENABLE_ORPHAN_CLEANUP else "would remove"
             logger.warning(
-                "Startup cleanup %s %d orphan Chroma chunks.",
+                "Startup cleanup %s %d orphan vector chunks.",
                 action,
                 chunk_candidates,
             )
@@ -383,7 +383,7 @@ def cleanup_orphaned_uploads() -> tuple[int, int]:
 
     logger.info(
         "Startup cleanup (%s): %d orphan files found, %d files removed, "
-        "%d orphan Chroma chunks removed, and %d documents marked failed.",
+        "%d orphan vector chunks removed, and %d documents marked failed.",
         "enabled" if ENABLE_ORPHAN_CLEANUP else "dry-run",
         candidate_count,
         removed_count,

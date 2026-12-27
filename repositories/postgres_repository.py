@@ -113,6 +113,44 @@ class PostgresRepository(Repository):
         # The schema is managed by migrations/postgres/001_init.sql.
         pass
 
+    def validate_database(self) -> None:
+        expected_tables = {
+            "users",
+            "email_verification_tokens",
+            "documents",
+            "chat_sessions",
+            "chunks",
+        }
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = current_schema() "
+                "AND table_name = ANY(%s::text[])",
+                (list(expected_tables),),
+            ).fetchall()
+            dimension = connection.execute(
+                "SELECT format_type(a.atttypid, a.atttypmod) AS type "
+                "FROM pg_attribute a "
+                "JOIN pg_class c ON c.oid = a.attrelid "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = current_schema() "
+                "AND c.relname = 'chunks' AND a.attname = 'embedding'"
+            ).fetchone()
+
+        missing = expected_tables - {row["table_name"] for row in rows}
+        if missing:
+            raise RuntimeError(
+                "Postgres schema is incomplete. Apply "
+                "migrations/postgres/001_init.sql as described in "
+                "SUPABASE_SETUP.md."
+            )
+        if not dimension or dimension["type"] != "vector(768)":
+            raise RuntimeError(
+                "Postgres embedding dimension mismatch: expected vector(768). "
+                "Apply migrations/postgres/001_init.sql as described in "
+                "SUPABASE_SETUP.md."
+            )
+
     def create_user(
         self, user_id: str, email: str, password_hash: str, created_at: str
     ) -> bool:

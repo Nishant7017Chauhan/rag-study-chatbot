@@ -43,7 +43,7 @@ try:
         MIN_PASSWORD_LENGTH,
     )
     from ChatBot.chatbot import AllModelsFailedError, chat_once
-    from ChatBot.factory import create_default_services
+    from ChatBot.factory import active_backend_name, create_default_services
     from ChatBot import mailer
     from ChatBot.document_service import (
         ALLOWED_EXTENSIONS,
@@ -69,7 +69,7 @@ except ImportError:
         MIN_PASSWORD_LENGTH,
     )
     from chatbot import AllModelsFailedError, chat_once
-    from factory import create_default_services
+    from factory import active_backend_name, create_default_services
     import mailer
     from document_service import (
         ALLOWED_EXTENSIONS,
@@ -88,6 +88,7 @@ except ImportError:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    logger.info("Active backend: %s", active_backend_name())
     cleanup_orphaned_uploads()
     yield
 
@@ -240,7 +241,7 @@ def root():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "backend": active_backend_name()}
 
 
 @app.post("/api/auth/register", status_code=201)

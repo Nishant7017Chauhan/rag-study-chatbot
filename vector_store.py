@@ -383,6 +383,13 @@ def search_vector_store(query: str, top_k: int = 3) -> list[dict]:
 
 
 class ChromaVectorStore(VectorStore):
+    @property
+    def is_index_persistent(self) -> bool:
+        return False
+
+    def load_shared_chunks(self) -> list[dict]:
+        return []
+
     def add_chunks(
         self,
         chunks: list[dict],

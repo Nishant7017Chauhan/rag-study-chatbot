@@ -27,6 +27,9 @@ def iter_documents(knowledge_dir: str | None = None) -> list[Path]:
 def build_index(knowledge_dir: str | None = None, index_path: str | None = None, chunk_size: int = 400, overlap: int = 80, force: bool = False):
     chunks = build_vector_index(knowledge_dir, chunk_size, overlap)
 
+    if _vector_store.is_index_persistent:
+        return chunks
+
     output_path = Path(index_path or DEFAULT_INDEX_PATH)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(chunks, indent=2), encoding="utf-8")
@@ -34,6 +37,9 @@ def build_index(knowledge_dir: str | None = None, index_path: str | None = None,
 
 
 def load_index(index_path: str | None = None):
+    if _vector_store.is_index_persistent:
+        return _vector_store.load_shared_chunks()
+
     path = Path(index_path or DEFAULT_INDEX_PATH)
     if not path.exists():
         return []
@@ -44,6 +50,24 @@ def load_index(index_path: str | None = None):
 
 
 def ensure_index(knowledge_dir: str | None = None, index_path: str | None = None, chunk_size: int = 400, overlap: int = 80, force: bool = False):
+    if _vector_store.is_index_persistent:
+        if force:
+            return build_index(
+                knowledge_dir=knowledge_dir,
+                index_path=index_path,
+                chunk_size=chunk_size,
+                overlap=overlap,
+                force=force,
+            )
+        chunks = load_index(index_path)
+        return chunks or build_index(
+            knowledge_dir=knowledge_dir,
+            index_path=index_path,
+            chunk_size=chunk_size,
+            overlap=overlap,
+            force=force,
+        )
+
     path = Path(index_path or DEFAULT_INDEX_PATH)
     if force or not path.exists():
         return build_index(knowledge_dir=knowledge_dir, index_path=index_path, chunk_size=chunk_size, overlap=overlap, force=force)

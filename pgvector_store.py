@@ -55,6 +55,9 @@ class PgVectorStore(VectorStore):
         dimensions = _embedding_dimensions()
         return self._embed_query_cached(query, dimensions)
 
+    def validate_dimensions(self) -> None:
+        _embedding_dimensions()
+
     def _embed_texts(
         self, texts: list[str], dimensions: int | None = None
     ) -> list[list[float]]:
@@ -179,6 +182,19 @@ class PgVectorStore(VectorStore):
         self, query: str, user_id: str, top_k: int = 3
     ) -> list[dict]:
         return self._search(query, top_k, user_id=user_id)
+
+    def load_shared_chunks(self) -> list[dict]:
+        with self._repository.connection() as connection:
+            rows = connection.execute(
+                "SELECT source, content AS text, page_number, chunk_index "
+                "FROM chunks WHERE user_id IS NULL "
+                "ORDER BY source, chunk_index"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @property
+    def is_index_persistent(self) -> bool:
+        return True
 
     def delete_chunks_by_document(
         self, document_id: str, user_id: str

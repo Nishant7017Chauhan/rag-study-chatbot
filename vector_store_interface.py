@@ -3,6 +3,15 @@ from pathlib import Path
 
 
 class VectorStore(ABC):
+    @property
+    @abstractmethod
+    def is_index_persistent(self) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def load_shared_chunks(self) -> list[dict]:
+        raise NotImplementedError
+
     @abstractmethod
     def add_chunks(
         self,
