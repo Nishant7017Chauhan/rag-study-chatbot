@@ -33,7 +33,7 @@ CREATE TABLE documents (
 
 CREATE TABLE chat_sessions (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    session_id TEXT NOT NOT NULL,
+    session_id TEXT NOT NULL,
     messages TEXT NOT NULL,
     PRIMARY KEY (user_id, session_id)
 );
