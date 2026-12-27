@@ -3,6 +3,7 @@ uvicorn[standard]
 python-multipart
 google-genai
 requests
+psycopg[binary,pool]
 chromadb
 pypdf
 python-docx
