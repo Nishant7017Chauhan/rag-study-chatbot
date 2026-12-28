@@ -1,5 +1,4 @@
 import hashlib
-import os
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -8,12 +7,12 @@ from google.genai import types
 
 try:
     from ChatBot import vector_store
-    from ChatBot.config import get_client
+    from ChatBot.config import get_client, get_environment_value
     from ChatBot.repositories.postgres_repository import PostgresRepository
     from ChatBot.vector_store_interface import VectorStore
 except ImportError:  # pragma: no cover
     import vector_store
-    from config import get_client
+    from config import get_client, get_environment_value
     from repositories.postgres_repository import PostgresRepository
     from vector_store_interface import VectorStore
 
@@ -23,7 +22,9 @@ EMBEDDING_BATCH_SIZE = 100
 
 
 def _embedding_dimensions() -> int:
-    raw = os.getenv("EMBEDDING_DIMENSIONS", "768")
+    raw = get_environment_value("EMBEDDING_DIMENSIONS")
+    if raw is None:
+        raw = "768"
     try:
         dimensions = int(raw)
     except ValueError as exc:

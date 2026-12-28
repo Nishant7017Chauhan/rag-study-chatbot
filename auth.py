@@ -5,7 +5,6 @@ from collections import deque
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
 import threading
@@ -17,8 +16,10 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 try:
+    from ChatBot.config import get_environment_value
     from ChatBot.factory import create_default_services
 except ImportError:  # pragma: no cover
+    from config import get_environment_value
     from factory import create_default_services
 
 TOKEN_LIFETIME_SECONDS = 12 * 60 * 60
@@ -71,18 +72,7 @@ def check_auth_rate_limit(request: Request, email: str) -> None:
 
 def _secret_key() -> bytes:
     """Fail closed so account tokens are never signed with a predictable fallback."""
-    secret = os.getenv("AUTH_SECRET_KEY")
-    if not secret:
-        env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-        if os.path.exists(env_path):
-            with open(env_path, "r", encoding="utf-8") as env_file:
-                for raw_line in env_file:
-                    line = raw_line.strip()
-                    if line and not line.startswith("#") and "=" in line:
-                        key, value = line.split("=", 1)
-                        if key.strip() == "AUTH_SECRET_KEY":
-                            secret = value.strip().strip('"').strip("'")
-                            break
+    secret = get_environment_value("AUTH_SECRET_KEY")
     if not secret or len(secret.encode("utf-8")) < 32:
         raise RuntimeError(
             "Set AUTH_SECRET_KEY to a random value of at least 32 characters in the environment or ChatBot/.env."

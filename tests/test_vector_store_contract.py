@@ -1,9 +1,10 @@
-import os
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+from ChatBot.config import get_environment_value
 
 
 CHATBOT_DIR = Path(__file__).resolve().parents[1]
@@ -72,10 +73,10 @@ def vector_store(request, tmp_path, monkeypatch):
         vector_store_module.clear_vector_cache()
         return
 
-    test_database_url = os.environ.get("TEST_DATABASE_URL")
+    test_database_url = get_environment_value("TEST_DATABASE_URL")
     if not test_database_url:
         pytest.skip("TEST_DATABASE_URL is not set")
-    if test_database_url == os.environ.get("DATABASE_URL"):
+    if test_database_url == get_environment_value("DATABASE_URL"):
         pytest.fail("TEST_DATABASE_URL must not equal DATABASE_URL")
 
     psycopg = pytest.importorskip("psycopg")

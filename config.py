@@ -4,6 +4,7 @@ from google.genai import types
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DOTENV_PATH = os.path.join(BASE_DIR, ".env")
 
 DEFAULT_MODELS = (
     "gemini-3.5-flash-lite",
@@ -42,27 +43,38 @@ def get_cooldown_seconds() -> float:
     return _read_positive_float("MODEL_COOLDOWN_SECONDS", 300.0)
 
 
-def _read_key_from_dotenv(dotenv_path=".env"):
-    if not os.path.exists(dotenv_path):
+def get_environment_value(
+    name: str, dotenv_path: str | os.PathLike[str] | None = None
+) -> str | None:
+    value = os.environ.get(name)
+    if value is not None:
+        return value
+
+    path = DOTENV_PATH if dotenv_path is None else dotenv_path
+    if not os.path.exists(path):
         return None
-    with open(dotenv_path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8") as f:
         for raw_line in f:
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
             key, value = line.split("=", 1)
             key = key.strip()
-            value = value.strip().strip('"').strip("'")
-            if key in ("GEMINI_API_KEY", "GOOGLE_API_KEY") and value:
+            value = value.strip()
+            if (
+                len(value) >= 2
+                and value[0] == value[-1]
+                and value[0] in ("'", '"')
+            ):
+                value = value[1:-1]
+            if key == name:
                 return value
     return None
 
 
 def get_api_key():
-    return (
-        os.getenv("GEMINI_API_KEY")
-        or os.getenv("GOOGLE_API_KEY")
-        or _read_key_from_dotenv(os.path.join(BASE_DIR, ".env"))
+    return get_environment_value("GEMINI_API_KEY") or get_environment_value(
+        "GOOGLE_API_KEY"
     )
 
 

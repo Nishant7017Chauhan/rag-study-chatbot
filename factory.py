@@ -1,6 +1,9 @@
 """Select the active repository and vector-store implementations."""
 
-import os
+try:
+    from ChatBot.config import get_environment_value
+except ImportError:  # pragma: no cover
+    from config import get_environment_value
 
 
 _ACTIVE_BACKEND = "sqlite"
@@ -32,7 +35,7 @@ def _validate_postgres_backend(repository, vector_store) -> None:
 def create_default_services():
     global _ACTIVE_BACKEND
 
-    if os.getenv("DATABASE_URL"):
+    if get_environment_value("DATABASE_URL"):
         try:
             from ChatBot.repositories.postgres_repository import PostgresRepository
             from ChatBot.pgvector_store import PgVectorStore

@@ -12,6 +12,11 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+try:
+    from ChatBot.config import get_environment_value
+except ImportError:  # pragma: no cover
+    from config import get_environment_value
+
 from .interfaces import (
     DocumentQuotaExceeded,
     DocumentTransaction,
@@ -54,7 +59,7 @@ class PostgresRepository(Repository):
         self._pool_url = None
 
     def _get_pool(self) -> ConnectionPool:
-        database_url = os.environ.get("DATABASE_URL")
+        database_url = get_environment_value("DATABASE_URL")
         if not database_url:
             raise RuntimeError("DATABASE_URL is required")
 

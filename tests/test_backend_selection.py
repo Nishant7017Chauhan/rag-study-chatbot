@@ -1,11 +1,14 @@
 import sys
 from types import ModuleType
 
-from ChatBot import factory
+import pytest
+
+from ChatBot import config, factory
 
 
-def test_no_database_url_uses_sqlite_and_chroma(monkeypatch):
+def test_no_database_url_uses_sqlite_and_chroma(tmp_path, monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(config, "DOTENV_PATH", tmp_path / "missing.env")
     monkeypatch.setattr(factory, "_ACTIVE_BACKEND", "sqlite")
 
     repository, vector_store = factory.create_default_services()
@@ -15,8 +18,20 @@ def test_no_database_url_uses_sqlite_and_chroma(monkeypatch):
     assert factory.active_backend_name() == "sqlite"
 
 
-def test_database_url_uses_postgres_and_pgvector(monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", "postgresql://test")
+@pytest.mark.parametrize("use_dotenv", [False, True])
+def test_database_url_uses_postgres_and_pgvector(
+    tmp_path, monkeypatch, use_dotenv
+):
+    if use_dotenv:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        dotenv_path = tmp_path / ".env"
+        dotenv_path.write_text(
+            "DATABASE_URL=postgresql://test\r\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(config, "DOTENV_PATH", dotenv_path)
+    else:
+        monkeypatch.setenv("DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(factory, "_ACTIVE_BACKEND", "sqlite")
 
     repository_module = ModuleType("ChatBot.repositories.postgres_repository")
