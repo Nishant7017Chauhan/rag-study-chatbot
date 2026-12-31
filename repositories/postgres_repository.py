@@ -77,16 +77,23 @@ class PostgresRepository(Repository):
             conninfo=database_url,
             min_size=1,
             max_size=3,
-            timeout=5,
+            timeout=5,  # Stop acquiring a pool connection quickly instead of blocking.
             kwargs={
                 "autocommit": False,
                 "row_factory": dict_row,
-                "connect_timeout": 5,
+                "connect_timeout": 5,  # Bound the initial TCP/auth handshake.
                 "options": options,
             },
             open=False,
         )
-        pool.open()
+        try:
+            pool.open()
+        except Exception as exc:
+            logger.error(
+                "Postgres pool open failed error_class=%s",
+                exc.__class__.__name__,
+            )
+            raise
         self._pool = pool
         self._pool_url = database_url
         return pool
