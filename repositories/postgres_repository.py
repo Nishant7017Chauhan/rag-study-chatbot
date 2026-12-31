@@ -3,6 +3,8 @@ import json
 import logging
 import os
 import secrets
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -25,6 +27,19 @@ from .interfaces import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def _positive_timeout_seconds(name: str, default: int) -> int:
+    raw = get_environment_value(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"{name} must be a positive integer.") from exc
+    if value < 1:
+        raise RuntimeError(f"{name} must be a positive integer.")
+    return value
 
 
 def _iso_timestamp(value) -> str:
@@ -57,6 +72,30 @@ class PostgresRepository(Repository):
         self._search_path = search_path
         self._pool = None
         self._pool_url = None
+        self._reconnect_log_lock = threading.Lock()
+        self._last_reconnect_log = 0.0
+
+    def _log_reconnect_failure(self, exc: Exception) -> None:
+        now = time.monotonic()
+        with self._reconnect_log_lock:
+            if now - self._last_reconnect_log < 3:
+                return
+            self._last_reconnect_log = now
+
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate is None:
+            sqlstate = getattr(getattr(exc, "diag", None), "sqlstate", None)
+        if sqlstate:
+            logger.warning(
+                "Postgres reconnect failed error_class=%s sqlstate=%s",
+                exc.__class__.__name__,
+                sqlstate,
+            )
+        else:
+            logger.warning(
+                "Postgres reconnect failed error_class=%s",
+                exc.__class__.__name__,
+            )
 
     def _get_pool(self) -> ConnectionPool:
         database_url = get_environment_value("DATABASE_URL")
@@ -73,21 +112,27 @@ class PostgresRepository(Repository):
         if self._search_path:
             options = f"-c search_path={self._search_path} {options}"
 
+        connect_timeout = _positive_timeout_seconds(
+            "POSTGRES_CONNECT_TIMEOUT_SECONDS", 8
+        )
+        pool_timeout = _positive_timeout_seconds(
+            "POSTGRES_POOL_TIMEOUT_SECONDS", 60
+        )
         pool = ConnectionPool(
             conninfo=database_url,
             min_size=1,
             max_size=3,
-            timeout=5,  # Stop acquiring a pool connection quickly instead of blocking.
             kwargs={
                 "autocommit": False,
                 "row_factory": dict_row,
-                "connect_timeout": 5,  # Bound the initial TCP/auth handshake.
+                "connect_timeout": connect_timeout,
                 "options": options,
             },
+            reconnect_failed=self._log_reconnect_failure,
             open=False,
         )
         try:
-            pool.open()
+            pool.open(wait=True, timeout=pool_timeout)
         except Exception as exc:
             logger.error(
                 "Postgres pool open failed error_class=%s",
@@ -96,12 +141,18 @@ class PostgresRepository(Repository):
             raise
         self._pool = pool
         self._pool_url = database_url
+        self._pool_timeout = pool_timeout
         return pool
 
     @contextmanager
     def _connection(self):
         try:
-            with self._get_pool().connection() as connection:
+            pool = self._get_pool()
+            pool_timeout = getattr(
+                self, "_pool_timeout",
+                _positive_timeout_seconds("POSTGRES_POOL_TIMEOUT_SECONDS", 60),
+            )
+            with pool.connection(timeout=pool_timeout) as connection:
                 yield connection
         except Exception as exc:
             logger.error(

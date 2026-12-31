@@ -1,4 +1,6 @@
+import importlib
 import sys
+from contextlib import contextmanager
 from types import ModuleType
 
 import pytest
@@ -73,6 +75,171 @@ def test_postgres_pool_is_created_once_across_module_calls(monkeypatch):
     assert first_repository is second_repository
     assert first_store is second_store
     assert constructions == {"repository": 1, "vector_store": 1}
+
+
+def _load_postgres_repository(monkeypatch, pool_class):
+    psycopg = ModuleType("psycopg")
+    psycopg_errors = ModuleType("psycopg.errors")
+    psycopg_rows = ModuleType("psycopg.rows")
+    psycopg_pool = ModuleType("psycopg_pool")
+
+    class UniqueViolation(Exception):
+        pass
+
+    psycopg_errors.UniqueViolation = UniqueViolation
+    psycopg_rows.dict_row = object()
+    psycopg_pool.ConnectionPool = pool_class
+    psycopg.errors = psycopg_errors
+    psycopg.rows = psycopg_rows
+
+    monkeypatch.setitem(sys.modules, "psycopg", psycopg)
+    monkeypatch.setitem(sys.modules, "psycopg.errors", psycopg_errors)
+    monkeypatch.setitem(sys.modules, "psycopg.rows", psycopg_rows)
+    monkeypatch.setitem(sys.modules, "psycopg_pool", psycopg_pool)
+
+    module_name = "ChatBot.repositories.postgres_repository"
+    sys.modules.pop(module_name, None)
+    module = importlib.import_module(module_name)
+    return module.PostgresRepository
+
+
+def test_postgres_pool_retries_failures_with_configured_timeouts(
+    monkeypatch, caplog
+):
+    password = "test-password-do-not-log"
+    database_url = (
+        "postgresql://test-user:" + password
+        + "@pooler.example.com:5432/test-db"
+    )
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("POSTGRES_CONNECT_TIMEOUT_SECONDS", "8")
+    monkeypatch.setenv("POSTGRES_POOL_TIMEOUT_SECONDS", "60")
+    monkeypatch.setattr(config, "DOTENV_PATH", sys.modules[__name__].__file__)
+
+    pool_args = {}
+
+    class FakeConnection:
+        def execute(self, sql, params=None):
+            return self
+
+        def fetchall(self):
+            return [{"table_name": "users"}]
+
+        def cursor(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeError(Exception):
+        sqlstate = "08001"
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            pool_args.update(kwargs)
+
+        def open(self, wait, timeout):
+            pool_args["open"] = (wait, timeout)
+            reconnect_failed = pool_args["reconnect_failed"]
+            reconnect_failed(FakeError("postgresql://hidden"))
+            reconnect_failed(FakeError("password=" + password))
+
+        @contextmanager
+        def connection(self, timeout):
+            pool_args["connection_timeout"] = timeout
+            yield FakeConnection()
+
+        def close(self):
+            return None
+
+    Repository = _load_postgres_repository(monkeypatch, FakePool)
+    repository = Repository()
+
+    pool = repository._get_pool()
+    assert pool_args["min_size"] == 1
+    assert pool_args["max_size"] == 3
+    assert pool_args["kwargs"]["connect_timeout"] == 8
+    assert pool_args["open"] == (True, 60)
+    with repository.connection():
+        pass
+    assert pool_args["connection_timeout"] == 60
+
+    assert "08001" in caplog.text
+    assert database_url not in caplog.text
+    assert "pooler.example.com" not in caplog.text
+    assert password not in caplog.text
+
+
+def test_postgres_pool_window_failure_returns_clear_startup_error(
+    monkeypatch, caplog
+):
+    database_url = "postgresql://hidden:secret@pooler.example.com/test-db"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setattr(config, "DOTENV_PATH", sys.modules[__name__].__file__)
+
+    class PoolTimeout(Exception):
+        pass
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            pass
+
+        def open(self, wait, timeout):
+            raise PoolTimeout(database_url)
+
+        def close(self):
+            return None
+
+    Repository = _load_postgres_repository(monkeypatch, FakePool)
+    repository = Repository()
+
+    with pytest.raises(PoolTimeout):
+        repository._get_pool()
+
+    assert database_url not in caplog.text
+
+
+def test_postgres_pool_timeout_maps_to_clear_factory_error(monkeypatch, caplog):
+    factory.close_default_services()
+    monkeypatch.setenv("DATABASE_URL", "postgresql://hidden:secret@host/test")
+
+    class FakePoolTimeout(Exception):
+        pass
+
+    repository_module = ModuleType("ChatBot.repositories.postgres_repository")
+    vector_store_module = ModuleType("ChatBot.pgvector_store")
+
+    class FakePostgresRepository:
+        def validate_database(self):
+            raise FakePoolTimeout(
+                "postgresql://hidden:secret@host/test"
+            )
+
+    class FakePgVectorStore:
+        def __init__(self, repository):
+            self.repository = repository
+
+        def validate_dimensions(self):
+            return None
+
+    repository_module.PostgresRepository = FakePostgresRepository
+    vector_store_module.PgVectorStore = FakePgVectorStore
+    monkeypatch.setitem(
+        sys.modules,
+        "ChatBot.repositories.postgres_repository",
+        repository_module,
+    )
+    monkeypatch.setitem(sys.modules, "ChatBot.pgvector_store", vector_store_module)
+
+    with pytest.raises(RuntimeError, match="Postgres backend unavailable"):
+        factory.create_default_services()
+
+    assert "postgresql://" not in caplog.text
+    assert "hidden" not in caplog.text
+    assert "secret" not in caplog.text
 
 
 @pytest.mark.parametrize("use_dotenv", [False, True])
